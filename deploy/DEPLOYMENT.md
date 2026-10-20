@@ -161,9 +161,25 @@ cd $HOME/student
 ```
 
 `--suggest` picks the value that misclassifies the fewest samples, weighting an
-accepted spoof as three times worse than a real face being asked to retry. It
-prints the error rates at that threshold — if any spoofs still pass, collect
-more samples rather than shipping the number.
+accepted spoof as three times worse than a real face being asked to retry, and
+then checks whether that number is shippable at all. It **refuses** to
+recommend one, printing `DO NOT SHIP THIS NUMBER`, when any of these hold:
+
+| Refusal | Why it matters |
+|---|---|
+| spoofs still pass at the chosen threshold | a photo marks attendance; the hole is still open |
+| more than 10% of real faces rejected | students get turned away and stop trusting the terminal |
+| the two score sets overlap | no single number separates them — this is a model/hardware limit, not a tuning problem |
+| margin below 0.10 | one unusual face or one dim morning crosses it |
+
+The rejection rate is checked on its own, not inferred from the error count: the
+3x weighting pushes the threshold above the highest spoof whenever the sets
+overlap, which scores zero false accepts and reads as clean while rejecting most
+real faces. On a refusal, capture more samples of whatever scored badly and
+re-run. If real and spoof genuinely overlap, **liveness stays off** and the
+overlap gets recorded below — do not pick a number in the middle, which ships
+both failure modes at once. `tests/test_antispoof_threshold.py` covers these
+cases, so the decision itself does not need re-checking by hand.
 
 Then in `.env`:
 
@@ -171,11 +187,38 @@ Then in `.env`:
 ANTISPOOF_THRESHOLD=<the suggested value>
 ```
 
-and **remove** `ANTISPOOF_DISABLED=1`. Restart, then have a few people mark
-attendance normally before you walk away from it.
+and **remove** `ANTISPOOF_DISABLED=1`. Restart with `./restart.sh` (repo root —
+it hands over to systemd when the unit is installed), then have a few people
+mark attendance normally before you walk away from it. Confirm it is actually
+enforcing: `/api/system/status` should report `liveness_active: true` and the
+threshold in use.
 
 Registration stays exempt by default (`ANTISPOOF_ON_REGISTRATION` off) because
 enrolment is staff-supervised.
+
+### Measured scores — not captured yet
+
+**Nothing has been measured. `ANTISPOOF_DISABLED=1` is still set and the
+default 0.45 is a guess, not a validated value.** The capture needs the VM's own
+camera, its lighting and people standing in front of it; it cannot be done from
+a dev machine, and the VM is not reachable from outside its network.
+
+Fill this in on the VM so the next person does not repeat the capture:
+
+| | value |
+|---|---|
+| date captured | |
+| samples | ___ real / ___ spoof (phone screen, printout) |
+| real | min ___ p05 ___ median ___ max ___ |
+| spoof | min ___ median ___ p95 ___ max ___ |
+| margin | highest spoof ___ → lowest real ___ = ___ |
+| chosen `ANTISPOOF_THRESHOLD` | |
+| error rates at it | ___/___ real rejected, ___/___ spoofs accepted |
+| who marked attendance after | |
+
+If `--suggest` refused, record the overlap here instead of a threshold, and say
+which spoof type caused it — that is the finding, and it says liveness cannot be
+enforced on this camera as it stands.
 
 ---
 

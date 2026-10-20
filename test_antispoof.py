@@ -37,7 +37,11 @@ Picking a threshold (do this on the VM, with the real camera):
 
 Labelled scores accumulate in .antispoof_scores.json. --suggest picks the
 threshold that misclassifies fewest samples, weighting an accepted spoof as
-three times worse than a real face being asked to retry.
+three times worse than a real face being asked to retry — then checks whether
+that number is actually shippable, and REFUSES to recommend one when the two
+score sets overlap, when the margin is thin, or when it would turn real faces
+away. A refusal means liveness stays off and the overlap gets reported as a
+model/hardware limit; it does not mean pick something in the middle.
 """
 
 import os
@@ -143,6 +147,10 @@ def score(session, in_name, out_name, size, bgr, bbox):
 
 
 SCORES_FILE = ".antispoof_scores.json"
+# A threshold only ships if the two score sets are at least this far apart and
+# it turns away at most this fraction of real faces.
+MIN_MARGIN = 0.10
+MAX_REJECT_RATE = 0.10
 
 
 def load_scores():
@@ -213,18 +221,71 @@ def suggest_threshold():
     gap_lo = max([s for s in spoof if s < best], default=0.0)
     gap_hi = min([r for r in real if r >= best], default=1.0)
     midpoint = round((gap_lo + gap_hi) / 2, 3)
+    margin = gap_hi - gap_lo
+    reject_rate = false_reject / len(real)
+    # Real faces scoring at or below the best spoof. Any at all means the two
+    # groups are not separable, and no single number both keeps photos out and
+    # lets students in.
+    contested = sum(1 for r in real if r <= spoof[-1])
 
-    print(f"Suggested ANTISPOOF_THRESHOLD={midpoint}")
+    print(f"Candidate ANTISPOOF_THRESHOLD={midpoint}")
     print(f"  separates {gap_lo:.4f} (highest spoof below) "
-          f"from {gap_hi:.4f} (lowest real above)")
+          f"from {gap_hi:.4f} (lowest real above) - margin {margin:.4f}")
     print(f"  at this threshold: {false_reject}/{len(real)} real faces rejected, "
           f"{false_accept}/{len(spoof)} spoofs accepted")
+    print()
+
+    # Four ways this number is unshippable. Weighting a false accept 3x pushes
+    # the threshold ABOVE the highest spoof whenever the two groups overlap:
+    # that scores zero false accepts and reads as clean while locking most real
+    # students out, so the rejection rate has to be checked on its own rather
+    # than inferred from the error count.
+    problems = []
     if false_accept:
-        print("\n  WARNING: some spoofs still pass. Collect more samples, or")
-        print("  accept a higher threshold and more retries for real users.")
-    print("\nAdd to .env:")
+        problems.append(
+            f"{false_accept}/{len(spoof)} spoofs still pass at this threshold - "
+            "a photo would mark attendance.")
+    if reject_rate > MAX_REJECT_RATE:
+        problems.append(
+            f"{false_reject}/{len(real)} real faces are rejected "
+            f"({reject_rate:.0%}). Students get turned away at the terminal and "
+            "stop trusting it, which is worse than leaving the hole open.")
+    if contested:
+        problems.append(
+            f"real and spoof scores OVERLAP: {contested}/{len(real)} real faces "
+            f"score at or below the highest spoof ({spoof[-1]:.4f}). No single "
+            "threshold separates these two sets.")
+    elif margin < MIN_MARGIN:
+        problems.append(
+            f"the margin is only {margin:.4f} (want {MIN_MARGIN:.2f} or more). "
+            "One unusual face or one dim morning crosses it.")
+
+    if problems:
+        print("DO NOT SHIP THIS NUMBER:")
+        for item in problems:
+            print(f"  - {item}")
+        print()
+        print("Instead:")
+        print("  - capture more samples of whatever scored badly (back-lighting,")
+        print("    glasses, the angle the terminal actually sees), then re-run")
+        print("  - if real and spoof genuinely overlap, liveness stays OFF and the")
+        print("    overlap is reported as a model/hardware limit. Do not pick a")
+        print("    number in the middle: that ships both failure modes at once.")
+        return {"threshold": None, "candidate": midpoint, "margin": margin,
+                "false_reject": false_reject, "false_accept": false_accept,
+                "contested": contested, "problems": problems}
+
+    print("Separable, with margin. Add to .env:")
     print(f"    ANTISPOOF_THRESHOLD={midpoint}")
     print("    # and REMOVE ANTISPOOF_DISABLED=1 to turn liveness back on")
+    print()
+    print("Then ./restart.sh and confirm /api/system/status reports")
+    print(f"    liveness_active: true   liveness_threshold: {midpoint}")
+    print("Record these numbers in deploy/DEPLOYMENT.md section 5 so the next")
+    print("person does not have to capture them again.")
+    return {"threshold": midpoint, "candidate": midpoint, "margin": margin,
+            "false_reject": false_reject, "false_accept": false_accept,
+            "contested": contested, "problems": []}
 
 
 def main():
