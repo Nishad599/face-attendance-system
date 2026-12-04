@@ -196,7 +196,7 @@ Student_attendance/
 │
 ├── tenancy.py                      # Tenant scoping — the one place institute rules live
 ├── setup_database.py               # Base schema (migrations add the rest)
-├── migrate_phase1.py … _phase10.py # Idempotent schema migrations, re-run on every deploy
+├── migrate_phase1.py … _phase13.py # Idempotent schema migrations, re-run on every deploy
 ├── check_db.py                     # Verifies every table, column and index the app needs
 ├── import_calendar.py              # Load a batch's academic calendar from CSV
 │
@@ -277,7 +277,7 @@ Everything is optional — the app runs with an empty `.env` — but email, live
 
 ```bash
 python setup_database.py
-for i in 1 2 3 4 5 6 7 8 9 10; do python migrate_phase$i.py; done
+for m in $(ls migrate_phase*.py | sort -V); do python "$m" || break; done
 python check_db.py
 ```
 

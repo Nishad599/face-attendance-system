@@ -71,7 +71,8 @@ def photo_dir_for(roll_no, name):
     """
     clean = re.sub(r"[^\w\s-]", "", name or "").strip()
     clean = re.sub(r"[-\s]+", "_", clean)
-    return os.path.join(PHOTO_ROOT, f"{roll_no}_{clean}")
+    safe_roll = re.sub(r'[\\/]|\.\.', '_', str(roll_no))   # same rule as photo_utils
+    return os.path.join(PHOTO_ROOT, f"{safe_roll}_{clean}")
 
 
 def due_for_purge(conn, days, institute_id=None):

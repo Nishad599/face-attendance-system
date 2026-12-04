@@ -141,4 +141,6 @@ class TestSchemaIsChecked:
 
     def test_migration_runs_on_deploy(self):
         with open(os.path.join(ROOT, ".github/workflows/deploy.yml"), encoding="utf-8") as f:
-            assert "migrate_phase11.py" in f.read()
+            # The workflow runs every migrate_phase*.py rather than a list.
+            assert "ls migrate_phase*.py | sort -V" in f.read()
+        assert os.path.exists(os.path.join(ROOT, "migrate_phase11.py"))

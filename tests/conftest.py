@@ -356,7 +356,15 @@ def two_institutes(db):
         )
 
     # The collision that matters: same date, institute-wide in BOTH.
-    clash = (date.today() - timedelta(days=3)).strftime("%Y-%m-%d")
+    #
+    # Deliberately not a Sunday. working_days.check() reports the Sunday rule
+    # before it looks at holidays, so when `today - 3` happened to land on one,
+    # the holiday assertions failed with "is a Sunday" — a test that broke one
+    # day in seven and had nothing to do with tenancy.
+    clash_day = date.today() - timedelta(days=3)
+    while clash_day.weekday() == 6:
+        clash_day -= timedelta(days=1)
+    clash = clash_day.strftime("%Y-%m-%d")
     cur.execute(
         "INSERT INTO holidays (date, name, type, course_id, institute_id) "
         "VALUES (?, 'Northgate Founders Day', 'institute', NULL, 1)", (clash,))

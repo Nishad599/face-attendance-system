@@ -10,6 +10,7 @@ Fixed with proper IST timezone handling
 from datetime import datetime, time
 from typing import Dict, List, Tuple, Optional
 import logging
+import os
 import pytz
 from db import get_connection, is_postgres
 
@@ -19,6 +20,8 @@ logger = logging.getLogger(__name__)
 
 # IST timezone constant
 IST = pytz.timezone('Asia/Kolkata')
+# Minutes after a slot starts before a mark counts as late; same env var the app reads.
+LATE_GRACE_MINUTES = int(os.getenv("LATE_GRACE_MINUTES", "10") or 10)
 
 # Per-batch slot timings, cached across manager instances.
 #
@@ -576,6 +579,14 @@ class AttendanceSlotManager:
             slot_id = current_slot['slot_key']
             slot_name = current_slot['slot_info']['name']
 
+            # Same rule as compute_is_late() in the app: past start + grace.
+            # The kiosk path never set it, so no kiosk scan was ever late.
+            _start = current_slot['slot_info'].get('start_time')
+            is_late = bool(
+                _start is not None and not force_slot and
+                (current_time.hour * 60 + current_time.minute)
+                - (_start.hour * 60 + _start.minute) > LATE_GRACE_MINUTES)
+
             # Get student info
             cursor = self.conn.cursor()
 
@@ -588,7 +599,7 @@ class AttendanceSlotManager:
                 # and so did the block further down -- three identical queries
                 # for one student in one call, and this runs per recognised
                 # face.
-                _today = datetime.now().strftime('%Y-%m-%d')
+                _today = today_str   # IST; a naive now() is UTC on the server
                 _wd_key = ("working_day", student_course_id, _today)
                 if frame_cache is not None and _wd_key in frame_cache:
                     _ok, _why = frame_cache[_wd_key]
@@ -606,7 +617,7 @@ class AttendanceSlotManager:
                     }
             except ImportError:
                 pass
-            cursor.execute('SELECT name, student_id FROM students WHERE id = ? AND status = "active"', 
+            cursor.execute("SELECT name, student_id FROM students WHERE id = ? AND status = 'active'", 
                           (student_id,))
             student_info = cursor.fetchone()
             
@@ -669,20 +680,23 @@ class AttendanceSlotManager:
                 cursor.execute('''
                     INSERT INTO attendance
                     (student_id, date, time_in, is_manual, manual_reason,
-                     session_type, course_id, subject_id)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                     session_type, course_id, subject_id, is_late)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT DO NOTHING
                 ''', (student_id, today_str, current_time_only,
                       force_slot is not None, f'{slot_name} slot attendance',
-                      slot_id, course_id, subject_id))
+                      slot_id, course_id, subject_id, is_late))
+                # (Postgres) a bulk-marked slot already holds the unique key;
+                # skip it rather than abort the frame's whole transaction.
             else:
                 cursor.execute('''
                     INSERT OR IGNORE INTO attendance
                     (student_id, date, time_in, is_manual, manual_reason,
-                     session_type, course_id, subject_id)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                     session_type, course_id, subject_id, is_late)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ''', (student_id, today_str, current_time_only,
                       force_slot is not None, f'{slot_name} slot attendance',
-                      slot_id, course_id, subject_id))
+                      slot_id, course_id, subject_id, is_late))
             
             if not defer_commit:
                 self.conn.commit()

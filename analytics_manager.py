@@ -13,20 +13,37 @@ class AnalyticsManager:
         self.tz = pytz.timezone('Asia/Kolkata')
 
     # ---- helpers -------------------------------------------------------
-    def _students(self, cursor, course_id=None):
-        """Active + pending students, optionally scoped to a batch."""
+    def _students(self, cursor, course_id=None, scope=None):
+        """Active + pending students, optionally scoped to a batch.
+
+        `scope` is the list of batches the caller may see (None = no limit).
+        Without it, a request with no course_id returned every institute's
+        students to any teacher.
+        """
+        sql = ("SELECT id, name, student_id, joining_date, course_id FROM students "
+               "WHERE status IN ('active','pending_registration')")
+        params = []
         if course_id is not None:
-            cursor.execute(
-                "SELECT id, name, student_id, joining_date FROM students "
-                "WHERE status IN ('active','pending_registration') AND course_id = ?",
-                (course_id,),
-            )
-        else:
-            cursor.execute(
-                "SELECT id, name, student_id, joining_date FROM students "
-                "WHERE status IN ('active','pending_registration')"
-            )
+            sql += " AND course_id = ?"
+            params.append(course_id)
+        if scope is not None:
+            if not scope:
+                return []
+            sql += " AND course_id IN (%s)" % ",".join("?" * len(scope))
+            params.extend(scope)
+        cursor.execute(sql, tuple(params))
         return cursor.fetchall()
+
+    def _excused(self, cursor, cache, s_id, s_course, start, end):
+        """(holidays of the student's own batch, their approved-leave days).
+
+        Per student, so a batch-only holiday or an approved leave is never
+        counted as an absence — the same rule reports.py applies.
+        """
+        from reports import _approved_leave_dates
+        if s_course not in cache:
+            cache[s_course] = self._holiday_dates(cursor, s_course)
+        return cache[s_course], _approved_leave_dates(cursor, s_id, start, end)
 
     def _present_dates(self, cursor, sids, since):
         """Map student_id -> set of distinct present dates (>= since) from attendance."""
@@ -57,13 +74,13 @@ class AnalyticsManager:
         return working_days.holiday_dates(cursor, course_id)
 
     # ---- analytics -----------------------------------------------------
-    def get_class_analytics(self, days=14, course_id=None):
+    def get_class_analytics(self, days=14, course_id=None, scope=None):
         conn = get_connection(self.db_path)
         cur = conn.cursor()
         end_date = datetime.now(self.tz).date()
         start_date = end_date - timedelta(days=days)
 
-        students = self._students(cur, course_id)
+        students = self._students(cur, course_id, scope)
         sids = [s[0] for s in students]
         total_students = len(students)
         divisor = total_students or 1
@@ -96,19 +113,22 @@ class AnalyticsManager:
 
         # Leaderboard (present days / working days)
         leaderboard = []
-        for s_id, name, _roll, join_date in students:
+        hol_cache = {}
+        for s_id, name, _roll, join_date, s_course in students:
             try:
                 s_join = datetime.strptime(str(join_date)[:10], '%Y-%m-%d').date() if join_date else start_date
             except (ValueError, TypeError):
                 s_join = start_date
             calc_start = max(s_join, start_date)
+            s_hol, s_leave = self._excused(cur, hol_cache, s_id, s_course, calc_start, end_date)
             working_days = 0
             t = calc_start
             while t <= end_date:
-                if t.weekday() != 6 and t not in holidays:
+                if t.weekday() != 6 and t not in s_hol and t not in s_leave:
                     working_days += 1
                 t += timedelta(days=1)
-            attended = len([d for d in present_map.get(s_id, set()) if calc_start <= d <= end_date])
+            attended = len([d for d in present_map.get(s_id, set())
+                            if calc_start <= d <= end_date and d not in s_leave])
             pct = round(attended / working_days * 100, 1) if working_days > 0 else 0
             leaderboard.append({"name": name, "pct": pct})
 
@@ -132,12 +152,12 @@ class AnalyticsManager:
             "low_attendance": low_attendance,
         }
 
-    def get_heatmap_data(self, days=90, course_id=None):
+    def get_heatmap_data(self, days=90, course_id=None, scope=None):
         conn = get_connection(self.db_path)
         cur = conn.cursor()
         end_date = datetime.now(self.tz).date()
         start_date = end_date - timedelta(days=days)
-        students = self._students(cur, course_id)
+        students = self._students(cur, course_id, scope)
         sids = [s[0] for s in students]
         divisor = len(students) or 1
         holidays = self._holiday_dates(cur, course_id)
@@ -154,12 +174,12 @@ class AnalyticsManager:
         conn.close()
         return {"success": True, "heatmap": heatmap, "total_students": len(students)}
 
-    def get_day_of_week_stats(self, days=60, course_id=None):
+    def get_day_of_week_stats(self, days=60, course_id=None, scope=None):
         conn = get_connection(self.db_path)
         cur = conn.cursor()
         end_date = datetime.now(self.tz).date()
         start_date = end_date - timedelta(days=days)
-        students = self._students(cur, course_id)
+        students = self._students(cur, course_id, scope)
         sids = [s[0] for s in students]
         divisor = len(students) or 1
         holidays = self._holiday_dates(cur, course_id)
@@ -181,23 +201,26 @@ class AnalyticsManager:
         conn.close()
         return {"success": True, "days": result}
 
-    def get_at_risk_students(self, threshold=75, course_id=None):
+    def get_at_risk_students(self, threshold=75, course_id=None, scope=None):
         conn = get_connection(self.db_path)
         cur = conn.cursor()
         today = datetime.now(self.tz).date()
         start_date = today - timedelta(days=30)
-        students = self._students(cur, course_id)
+        students = self._students(cur, course_id, scope)
         sids = [s[0] for s in students]
         holidays = self._holiday_dates(cur, course_id)
         present_map = self._present_dates(cur, sids, start_date)
 
         at_risk = []
-        for s_id, name, roll, join_date in students:
+        hol_cache = {}
+        for s_id, name, roll, join_date, s_course in students:
             try:
                 s_join = datetime.strptime(str(join_date)[:10], '%Y-%m-%d').date() if join_date else start_date
             except (ValueError, TypeError):
                 s_join = start_date
             calc_start = max(s_join, start_date)
+            holidays, s_leave = self._excused(cur, hol_cache, s_id, s_course, calc_start, today)
+            holidays = holidays | s_leave   # the streak below skips leave days too
             working_days = 0
             t = calc_start
             while t <= today:
@@ -205,7 +228,7 @@ class AnalyticsManager:
                     working_days += 1
                 t += timedelta(days=1)
             pres = present_map.get(s_id, set())
-            attended = len([d for d in pres if calc_start <= d <= today])
+            attended = len([d for d in pres if calc_start <= d <= today and d not in s_leave])
             pct = round(attended / working_days * 100, 1) if working_days > 0 else 0
 
             if pct < threshold:

@@ -447,7 +447,7 @@ class TestSlotAttendanceIsIndexed:
     def test_the_migration_runs_on_deploy(self):
         with open(os.path.join(ROOT, ".github", "workflows", "deploy.yml"),
                   encoding="utf-8") as f:
-            assert "migrate_phase13.py" in f.read(), \
+            assert "ls migrate_phase*.py | sort -V" in f.read(), \
                 "the migration will never run on the VM"
 
     def test_it_skips_an_index_whose_column_is_missing(self):

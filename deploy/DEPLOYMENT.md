@@ -66,7 +66,7 @@ interactive, so `sudo systemctl restart` would hang. Grant just that one
 command (replace `nishadk` with the runner's user):
 
 ```bash
-echo 'nishadk ALL=(root) NOPASSWD: /bin/systemctl restart attendance, /bin/systemctl status attendance' | sudo tee /etc/sudoers.d/attendance
+echo 'nishadk ALL=(root) NOPASSWD: /bin/systemctl restart attendance, /bin/systemctl stop attendance, /bin/systemctl status attendance' | sudo tee /etc/sudoers.d/attendance
 sudo chmod 440 /etc/sudoers.d/attendance
 ```
 

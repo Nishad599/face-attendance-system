@@ -1293,8 +1293,7 @@
                 const isSunday = checkSundayStatus();
                 showMessage(isSunday ? 'Camera started — but today is Sunday, attendance cannot be marked' : 'Camera started!', isSunday ? 'warning' : 'success');
                 if (IS_TERMINAL) kioskCamState(true);
-                if (detectionInterval) clearInterval(detectionInterval);
-                detectionInterval = setInterval(captureFrame, 3000);
+                startDetectionLoop();
                 if (!liveCountInterval) {
                     updateLiveCount();
                     liveCountInterval = setInterval(updateLiveCount, 10000);
@@ -1307,7 +1306,7 @@
 
         function stopCamera() {
             if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
-            if (detectionInterval) { clearInterval(detectionInterval); detectionInterval = null; }
+            stopDetectionLoop();
             if ($('startBtn')) {
                 $('startBtn').disabled = false;
                 $('stopBtn').disabled = true;
@@ -1321,6 +1320,112 @@
         // under ~300KB, which matters because auto-detect posts one every 3s.
         const MAX_CAPTURE_EDGE = 1600;
 
+        /* ------------------------------------------------------------------
+           The detection loop
+
+           This was setInterval(captureFrame, 3000): a fixed timer with no
+           regard for whether the last frame had come back. If the server took
+           four seconds, requests piled up against a process that handles one
+           at a time, and the queue only grew. It also posted a ~400KB frame
+           every three seconds at an empty corridor — about 8MB a minute and a
+           full InsightFace inference, per terminal, to look at nothing.
+
+           So: chained rather than timed, one request in flight at a time, and
+           a cheap local check for whether anything in front of the camera has
+           actually changed.
+           ------------------------------------------------------------------ */
+
+        const DETECT_GAP_MS = 1200;      // between finishing one and starting the next
+        const IDLE_GAP_MS = 600;         // when the gate skipped, look again sooner
+        const FORCE_POST_MS = 30000;     // post anyway this often, gate or no gate
+
+        let detectLoopOn = false;
+        let inFlight = false;
+        let lastPostedAt = 0;
+        let gateCanvas = null;
+        let gatePrev = null;
+
+        function startDetectionLoop() {
+            if (detectLoopOn) return;
+            detectLoopOn = true;
+            gatePrev = null;                 // first frame always posts
+            scheduleNextCapture(0);
+        }
+
+        function stopDetectionLoop() {
+            detectLoopOn = false;
+            if (detectionInterval) { clearTimeout(detectionInterval); detectionInterval = null; }
+        }
+
+        function scheduleNextCapture(delay) {
+            if (!detectLoopOn) return;
+            if (detectionInterval) clearTimeout(detectionInterval);
+            detectionInterval = setTimeout(captureTick, delay);
+        }
+
+        async function captureTick() {
+            if (!detectLoopOn) return;
+            // The guard. Without it a slow response means overlapping posts.
+            if (inFlight) { scheduleNextCapture(DETECT_GAP_MS); return; }
+
+            if (!frameChanged() && Date.now() - lastPostedAt < FORCE_POST_MS) {
+                // Nobody has moved. Don't spend a frame or an inference on it.
+                scheduleNextCapture(IDLE_GAP_MS);
+                return;
+            }
+
+            inFlight = true;
+            try {
+                await captureFrame();
+            } finally {
+                inFlight = false;
+                lastPostedAt = Date.now();
+                scheduleNextCapture(DETECT_GAP_MS);
+            }
+        }
+
+        /* Has anything in front of the camera changed since the last frame we
+           posted? Measured on a 64x48 greyscale copy — a few thousand pixels,
+           well under a millisecond — rather than by asking the server.
+
+           Compared against the last POSTED frame, not the last sampled one, so
+           a student who walks up and then stands still is still marked: their
+           arrival is a large change against the empty corridor. Once marked,
+           standing there produces no further change and no further posts. */
+        const GATE_W = 64, GATE_H = 48;
+        const GATE_THRESHOLD = 6;          // mean abs diff per pixel, 0-255
+
+        function frameChanged() {
+            const video = $('video');
+            if (!video || !video.videoWidth) return false;
+            if (!gateCanvas) {
+                gateCanvas = document.createElement('canvas');
+                gateCanvas.width = GATE_W;
+                gateCanvas.height = GATE_H;
+            }
+            const g = gateCanvas.getContext('2d', { willReadFrequently: true });
+            g.drawImage(video, 0, 0, GATE_W, GATE_H);
+            let px;
+            try {
+                px = g.getImageData(0, 0, GATE_W, GATE_H).data;
+            } catch (e) {
+                return true;        // tainted canvas or similar: never gate out
+            }
+            const grey = new Uint8Array(GATE_W * GATE_H);
+            for (let i = 0, j = 0; i < px.length; i += 4, j++) {
+                grey[j] = (px[i] * 0.299 + px[i + 1] * 0.587 + px[i + 2] * 0.114) | 0;
+            }
+            if (!gatePrev) { gatePrev = grey; return true; }
+            let sum = 0;
+            for (let i = 0; i < grey.length; i++) sum += Math.abs(grey[i] - gatePrev[i]);
+            const mean = sum / grey.length;
+            if (mean >= GATE_THRESHOLD) {
+                gatePrev = grey;    // only update on a post, so stillness stays still
+                return true;
+            }
+            return false;
+        }
+
         async function captureFrame() {
             const video = $('video');
             const canvas = $('canvas');
@@ -1332,16 +1437,26 @@
             canvas.width = Math.round(w * scale);
             canvas.height = Math.round(h * scale);
             ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-            const imageData = canvas.toDataURL('image/jpeg', 0.85);
+
+            // The JPEG itself, not a base64 data URL of it. toDataURL costs
+            // 33% on the wire and a base64 decode on the server; toBlob hands
+            // over the bytes. The handler takes either.
+            const blob = await new Promise(function (resolve) {
+                canvas.toBlob(resolve, 'image/jpeg', 0.85);
+            });
+            if (!blob) { showMessage('Could not read the camera frame', 'error'); return; }
+
             try {
                 showMessage('Processing...', 'info');
                 const r = await fetch('/api/detect_attendance_slots', {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ image_data: imageData })
+                    headers: { 'Content-Type': 'image/jpeg' },
+                    body: blob
                 });
                 const result = await r.json();
                 if (IS_TERMINAL) {
+                    // kioskRender already feeds the "just marked" list via
+                    // addRecentMark; it does not need a second caller.
                     kioskRender(result);
                 } else {
                     displayDetectionResults(result);
@@ -1599,21 +1714,30 @@
                 box.innerHTML = '<div class="kiosk-recent-empty">Nobody yet this session.</div>';
                 return;
             }
-            box.innerHTML = recentMarks.slice(0, 3).map((m, i) =>
+            // Six, not three. One frame can mark a whole row of students,
+            // and showing three of six leaves the other three unsure whether
+            // they were the ones missed — which sends them back to the camera
+            // and undoes the throughput the group path buys.
+            box.innerHTML = recentMarks.slice(0, 6).map((m, i) =>
                 `<div class="kiosk-recent-row${i === 0 ? ' fresh' : ''}">
-                     <span>${esc(m.name)}</span><span class="t">${esc(m.time)}</span>
+                     <span>${esc(m.name)}${m.roll
+                        ? ` <span style="color:var(--k-faint);font-family:'IBM Plex Mono',monospace;font-size:12px;">${esc(m.roll)}</span>`
+                        : ''}</span><span class="t">${esc(m.time)}</span>
                  </div>`).join('');
         }
 
-        function addRecentMark(name, time) {
-            // The capture loop fires every 3s. A second mark for the same
-            // student normally comes back as already_marked and never reaches
-            // here, but if the server ever does repeat one the list must not
-            // fill up with the same name.
+        function addRecentMark(name, time, roll) {
+            // A second mark for the same student normally comes back as
+            // already_marked and never reaches here, but if the server ever
+            // does repeat one the list must not fill with the same name.
+            // Matched on the roll number where we have it: two students can
+            // share a name, and merging them would tell one of them they are
+            // done when they are not.
             const top = recentMarks[0];
-            if (top && top.name === name && top.time === time) return;
-            recentMarks.unshift({ name: name, time: time });
-            if (recentMarks.length > 8) recentMarks.length = 8;
+            if (top && top.time === time &&
+                (roll ? top.roll === roll : top.name === name)) return;
+            recentMarks.unshift({ name: name, time: time, roll: roll || '' });
+            if (recentMarks.length > 12) recentMarks.length = 12;
             kioskRecent();
         }
 
@@ -1750,7 +1874,7 @@
                     const s = marked[0];
                     const when = (s.time_marked || '').slice(11, 16) ||
                         new Date().toTimeString().slice(0, 5);
-                    addRecentMark(s.name, when);
+                    addRecentMark(s.name, when, s.roll_no);
                     kioskStatus({
                         tone: 'ok', icon: 'fa-check',
                         eyebrow: 'MARKED PRESENT',
@@ -1774,8 +1898,14 @@
                     // is marked in the same frame, so name them all — a count
                     // alone leaves each person unsure whether they were the one
                     // who got missed.
+                    // Each student's own server-side mark time, like the
+                    // single-person path above. Stamping the browser's clock
+                    // here meant a group row showed the terminal's time while
+                    // a solo row showed the server's — and on a kiosk whose
+                    // clock has drifted, one of those is simply wrong.
                     const when = new Date().toTimeString().slice(0, 5);
-                    marked.forEach(s => addRecentMark(s.name, when));
+                    marked.forEach(s => addRecentMark(
+                        s.name, (s.time_marked || '').slice(11, 16) || when, s.roll_no));
 
                     const others = students.filter(
                         s => ['marked', 'already_marked'].indexOf(s.status) === -1);

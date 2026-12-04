@@ -3,6 +3,7 @@ from typing import Optional, Dict, Any, List
 from fastapi.responses import (HTMLResponse, Response, RedirectResponse,
                                JSONResponse)
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 from fastapi.middleware.gzip import GZipMiddleware
 from urllib.parse import quote
 from fastapi.templating import Jinja2Templates
@@ -148,6 +149,20 @@ app = FastAPI(title="Face Recognition Attendance System", version="2.0.0")
 # that declares its own Content-Encoding, so they are unaffected.
 app.add_middleware(GZipMiddleware, minimum_size=1024)
 
+# Nothing capped a request body: one huge POST to the frame or bulk-upload
+# endpoints was read whole into memory. Registration posts several photos at
+# once, hence the generous default.
+MAX_REQUEST_BYTES = int(float(os.getenv("MAX_REQUEST_MB", "20") or 20) * 1024 * 1024)
+
+
+@app.middleware("http")
+async def _limit_body_size(request: Request, call_next):
+    # shortcut: trusts Content-Length; a chunked body without it is not capped.
+    length = request.headers.get("content-length")
+    if length and length.isdigit() and int(length) > MAX_REQUEST_BYTES:
+        return JSONResponse(status_code=413, content={"detail": "Request too large"})
+    return await call_next(request)
+
 # When this process started, for the dashboard's uptime reading. Module scope,
 # so it survives for the life of the worker and resets on every restart —
 # which is exactly what "uptime" should mean here.
@@ -212,6 +227,8 @@ async def _auth_redirect(request: Request, exc: HTTPException):
     if (exc.status_code in (401, 403)
             and not request.url.path.startswith("/api/")
             and "text/html" in request.headers.get("accept", "")):
+        if exc.detail == "Password change required":
+            return RedirectResponse(url="/change-password", status_code=303)
         nxt = request.url.path
         if request.url.query:
             nxt += "?" + request.url.query
@@ -343,6 +360,48 @@ class SessionManager:
         return False
 
     @staticmethod
+    def revoke(*, student_id=None, user_id=None, institute_id=None, keep_token=None) -> int:
+        """End every session of one principal, or of one whole institute.
+
+        A password change, a reset, a deletion or a suspension has to log the
+        old sessions out — otherwise a stolen cookie outlives the very thing
+        meant to stop it. user_info is JSON, so the match happens here rather
+        than in SQL; the table holds one row per signed-in device.
+        """
+        doomed = []
+        for row in _session_conn.execute(
+                "SELECT token, user_type, user_info FROM sessions").fetchall():
+            if row["token"] == keep_token:
+                continue
+            try:
+                info = json.loads(row["user_info"]) or {}
+            except (TypeError, ValueError):
+                continue
+            ut = row["user_type"]
+            if ((student_id is not None and ut == "student" and info.get("id") == student_id)
+                    or (user_id is not None and ut != "student" and ut != "terminal"
+                        and info.get("id") == user_id)
+                    or (institute_id is not None and info.get("institute_id") == institute_id)):
+                doomed.append((row["token"],))
+        if doomed:
+            _session_conn.executemany("DELETE FROM sessions WHERE token = ?", doomed)
+            _session_conn.commit()
+        return len(doomed)
+
+    @staticmethod
+    def update_user_info(session_token: str, **changes):
+        """Patch the stored user_info of one session (e.g. clear must_change_password)."""
+        row = _session_conn.execute(
+            "SELECT user_info FROM sessions WHERE token = ?", (session_token,)).fetchone()
+        if not row:
+            return
+        info = json.loads(row["user_info"]) or {}
+        info.update(changes)
+        _session_conn.execute("UPDATE sessions SET user_info = ? WHERE token = ?",
+                              (json.dumps(info), session_token))
+        _session_conn.commit()
+
+    @staticmethod
     def get_active_sessions_count() -> int:
         """Get count of active (non-expired) sessions"""
         SessionManager.cleanup_expired_sessions()
@@ -358,6 +417,17 @@ class SessionManager:
         _session_conn.commit()
         if cur.rowcount:
             print(f"[AUTH] Cleaned up {cur.rowcount} expired session(s)")
+
+def _refuse_until_password_changed(session: Dict[str, Any]):
+    """403 while a default/reset password is still in place.
+
+    must_change_password used to steer only the login page's redirect, so a
+    student on their date-of-birth password could skip it and use everything.
+    /api/change-password and /api/logout take the session without this gate.
+    """
+    if (session.get("user_info") or {}).get("must_change_password"):
+        raise HTTPException(status_code=403, detail="Password change required")
+
 
 # Session validation dependency
 def get_current_session(session_token: str = Cookie(None, alias="session_token")) -> Optional[Dict[str, Any]]:
@@ -390,6 +460,7 @@ def require_admin_access(session: Optional[Dict[str, Any]] = Depends(get_current
         raise HTTPException(status_code=401, detail="Authentication required")
     if session.get("user_type") not in ("admin", "superadmin"):
         raise HTTPException(status_code=403, detail="Admin access required")
+    _refuse_until_password_changed(session)
     return session
 
 def require_user_or_admin_access(session: Optional[Dict[str, Any]] = Depends(get_current_session)):
@@ -399,6 +470,7 @@ def require_user_or_admin_access(session: Optional[Dict[str, Any]] = Depends(get
     user_type = session.get("user_type")
     if user_type not in ["admin", "user", "teacher"]:
         raise HTTPException(status_code=403, detail="Access denied")
+    _refuse_until_password_changed(session)
     return session
 
 
@@ -408,6 +480,7 @@ def require_teacher_or_admin(session: Optional[Dict[str, Any]] = Depends(get_cur
         raise HTTPException(status_code=401, detail="Authentication required")
     if session.get("user_type") not in ["admin", "teacher", "superadmin"]:
         raise HTTPException(status_code=403, detail="Teacher or admin access required")
+    _refuse_until_password_changed(session)
     return session
 
 
@@ -417,6 +490,7 @@ def require_student(session: Optional[Dict[str, Any]] = Depends(get_current_sess
         raise HTTPException(status_code=401, detail="Authentication required")
     if session.get("user_type") != "student":
         raise HTTPException(status_code=403, detail="Student access required")
+    _refuse_until_password_changed(session)
     return session
 
 
@@ -430,6 +504,7 @@ def require_staff_or_terminal(session: Optional[Dict[str, Any]] = Depends(get_cu
         raise HTTPException(status_code=401, detail="Authentication required")
     if session.get("user_type") not in ["admin", "user", "teacher", "terminal"]:
         raise HTTPException(status_code=403, detail="Access denied")
+    _refuse_until_password_changed(session)
     return session
 
 
@@ -440,6 +515,7 @@ def require_any_authenticated(session: Optional[Dict[str, Any]] = Depends(get_cu
     """
     if not session:
         raise HTTPException(status_code=401, detail="Authentication required")
+    _refuse_until_password_changed(session)
     return session
 
 
@@ -471,11 +547,13 @@ def terminal_course_ids(session: Dict[str, Any]) -> List[int]:
 def teacher_allowed_course_ids(session: Dict[str, Any]) -> Optional[List[int]]:
     """Course ids a session may act on.
 
-    Returns None for admins (meaning 'all batches'); for a teacher returns the
-    list of assigned course ids (possibly empty).
+    For an admin: every batch of their own institute (None — "no limit" — on a
+    single-institute deployment or for a superadmin). It used to be None for
+    every admin, which with two institutes meant "every tenant's batches".
+    For a teacher: the assigned course ids (possibly empty).
     """
-    if session.get("user_type") == "admin":
-        return None  # all batches
+    if session.get("user_type") in ("admin", "superadmin"):
+        return tenancy.visible_course_ids(attendance_system.conn, session)
     user_id = session.get("user_info", {}).get("id")
     if not user_id:
         return []
@@ -658,6 +736,39 @@ class RegistrationComplete(BaseModel):
     
 class DetectionImage(BaseModel):
     image_data: str
+
+
+async def frame_bytes_from(request: Request, model: "DetectionImage" = None) -> bytes:
+    """The JPEG a detection request carries, however it was sent.
+
+    The kiosk used to post the frame as a base64 data URL inside JSON, which
+    costs 33% on the wire -- a 300KB JPEG becomes a 400KB request body -- and
+    makes the server base64-decode every frame. At one frame every three
+    seconds per terminal that is bandwidth and CPU spent on nothing.
+
+    So a raw image/jpeg body is accepted too. The JSON form stays, because the
+    staff page still posts it and an old tab should not break mid-session.
+    """
+    ctype = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
+    if ctype in ("image/jpeg", "image/jpg", "image/png", "application/octet-stream"):
+        return await request.body()
+
+    if model is not None and model.image_data:
+        raw = model.image_data
+        if raw.startswith("data:image"):
+            raw = raw.split(",", 1)[1]
+        return base64.b64decode(raw)
+
+    # A JSON body that did not come through the model, e.g. a client sending
+    # application/json by hand.
+    try:
+        payload = await request.json()
+    except Exception:
+        return b""
+    raw = (payload or {}).get("image_data") or ""
+    if raw.startswith("data:image"):
+        raw = raw.split(",", 1)[1]
+    return base64.b64decode(raw) if raw else b""
 
 class AttendanceSystem:
     def __init__(self):
@@ -1877,6 +1988,18 @@ def clear_login_failures(identifier: str):
     login_throttle.clear(_session_conn, identifier)
 
 
+def institute_suspended(institute_id) -> bool:
+    """True when this institute has been suspended from the platform console."""
+    if institute_id is None:
+        return False
+    try:
+        row = attendance_system.conn.execute(
+            "SELECT is_active FROM institutes WHERE id = ?", (institute_id,)).fetchone()
+    except Exception:
+        return False      # pre-migrate_phase10: no institutes table
+    return bool(row) and not row[0]
+
+
 def authenticate_user(username: str, password: str, roles: List[str]) -> Optional[dict]:
     """Authenticate an admin/teacher against the users table.
 
@@ -1901,6 +2024,8 @@ def authenticate_user(username: str, password: str, roles: List[str]) -> Optiona
     if not is_active or role not in roles:
         return None
     if not verify_password(password, pw_hash):
+        return None
+    if institute_suspended(institute_id):
         return None
     return {
         "id": uid,
@@ -2098,7 +2223,8 @@ async def simple_admin_login(login_data: SimpleAdminLogin, response: Response):
             "redirect_url": redirect,
         }
     except Exception as e:
-        return {"success": False, "message": f"Login failed: {str(e)}"}
+        print(f"[ERROR] login: {e}")
+        return {"success": False, "message": "Login failed. Please try again."}
 
 
 @app.post("/api/user-login")
@@ -2161,6 +2287,8 @@ async def user_login(login_data: SimpleAdminLogin, response: Response):
             # A student's institute follows their batch.
             "institute_id": tenancy.institute_of_course(attendance_system.conn, row[5]),
         }
+        if institute_suspended(user_info["institute_id"]):
+            return {"success": False, "message": "Account is inactive. Contact admin."}
         session_token = SessionManager.create_session("student", user_info)
         _set_session_cookie(response, session_token)
 
@@ -2177,7 +2305,8 @@ async def user_login(login_data: SimpleAdminLogin, response: Response):
         }
     except Exception as e:
         print(f"[ERROR] Student login error: {str(e)}")
-        return {"success": False, "message": f"Login failed: {str(e)}"}
+        print(f"[ERROR] login: {e}")
+        return {"success": False, "message": "Login failed. Please try again."}
 
 # ==================================================================
 # Attendance Terminal (kiosk) — per-batch PIN (Phase 8)
@@ -2548,6 +2677,7 @@ async def change_password_page(request: Request, session: Optional[Dict[str, Any
 async def change_password_api(
     data: dict = Body(...),
     session: Optional[Dict[str, Any]] = Depends(get_current_session),
+    session_token: Optional[str] = Cookie(None, alias="session_token"),
 ):
     """Change the current principal's password (student or staff)."""
     if not session:
@@ -2570,7 +2700,7 @@ async def change_password_api(
             "UPDATE students SET password_hash = ?, must_change_password = 0 WHERE id = ?",
             (hash_password(new), info.get("id")),
         )
-    elif user_type in ("admin", "teacher"):
+    elif user_type in ("admin", "teacher", "superadmin"):
         row = cur.execute("SELECT password_hash FROM users WHERE id = ?", (info.get("id"),)).fetchone()
         if not row or not verify_password(current, row[0]):
             return {"success": False, "message": "Current password is incorrect"}
@@ -2583,7 +2713,15 @@ async def change_password_api(
 
     attendance_system.conn.commit()
 
-    redirect = {"admin": "/dashboard", "teacher": "/teacher", "student": "/student"}.get(user_type, "/")
+    # Sign out every other device, and let this one past the forced-change gate.
+    if user_type == "student":
+        SessionManager.revoke(student_id=info.get("id"), keep_token=session_token)
+    else:
+        SessionManager.revoke(user_id=info.get("id"), keep_token=session_token)
+    SessionManager.update_user_info(session_token, must_change_password=False)
+
+    redirect = {"admin": "/dashboard", "teacher": "/teacher", "student": "/student",
+                "superadmin": "/superadmin"}.get(user_type, "/")
     return {"success": True, "message": "Password updated", "redirect_url": redirect}
 
 
@@ -2631,6 +2769,13 @@ async def forgot_password(background_tasks: BackgroundTasks, data: dict = Body(.
     """Email a one-time reset code. Always returns the same generic message."""
     try:
         identifier = (data.get("identifier") or "").strip()
+        # Each request issues a fresh code with a fresh attempt budget, so
+        # unthrottled requests made the 5-guess limit meaningless (and flood
+        # the inbox). Same generic answer when blocked: no account oracle.
+        throttle_key = f"forgot:{identifier.lower()}"
+        if login_blocked(throttle_key)[0]:
+            return {"success": True, "message": _OTP_GENERIC}
+        record_login_failure(throttle_key)
         found = _find_principal(identifier)
 
         if found:
@@ -2688,6 +2833,12 @@ async def reset_password_with_otp(data: dict = Body(...)):
             return {"success": False, "message": "Invalid or expired code"}
         kind, pid, _name, _email = found
 
+        # Wrong guesses count across codes, not per code: requesting a new
+        # code no longer resets the budget.
+        guess_key = f"otp:{kind}:{pid}"
+        if login_blocked(guess_key)[0]:
+            return {"success": False, "message": "Invalid or expired code"}
+
         cur = attendance_system.conn.cursor()
         row = cur.execute(
             "SELECT id, otp_hash, expires_at, attempts FROM password_resets "
@@ -2703,7 +2854,7 @@ async def reset_password_with_otp(data: dict = Body(...)):
         if attempts >= OTP_MAX_ATTEMPTS:
             cur.execute("UPDATE password_resets SET used = 1 WHERE id = ?", (reset_id,))
             attendance_system.conn.commit()
-            return {"success": False, "message": "Too many attempts. Request a new code."}
+            return {"success": False, "message": "Invalid or expired code"}
 
         try:
             expired = datetime.now() > datetime.fromisoformat(str(expires_at))
@@ -2712,12 +2863,14 @@ async def reset_password_with_otp(data: dict = Body(...)):
         if expired:
             cur.execute("UPDATE password_resets SET used = 1 WHERE id = ?", (reset_id,))
             attendance_system.conn.commit()
-            return {"success": False, "message": "That code has expired. Request a new one."}
+            return {"success": False, "message": "Invalid or expired code"}
 
         if not verify_password(otp, otp_hash):
             cur.execute("UPDATE password_resets SET attempts = attempts + 1 WHERE id = ?", (reset_id,))
             attendance_system.conn.commit()
+            record_login_failure(guess_key)
             return {"success": False, "message": "Invalid or expired code"}
+        clear_login_failures(guess_key)
 
         # Code is good — set the new password and burn the code
         if kind == "student":
@@ -2732,10 +2885,15 @@ async def reset_password_with_otp(data: dict = Body(...)):
             )
         cur.execute("UPDATE password_resets SET used = 1 WHERE id = ?", (reset_id,))
         attendance_system.conn.commit()
+        if kind == "student":
+            SessionManager.revoke(student_id=pid)
+        else:
+            SessionManager.revoke(user_id=pid)
         return {"success": True, "message": "Password updated. You can now log in.",
                 "redirect_url": "/login"}
     except Exception as e:
-        return {"success": False, "message": str(e)}
+        print(f"[ERROR] reset-password-otp: {e}")
+        return {"success": False, "message": "Could not reset the password. Try again."}
 
 
 @app.get("/forgot-password", response_class=HTMLResponse)
@@ -2768,11 +2926,16 @@ async def email_status(session: Dict[str, Any] = Depends(require_admin_access)):
             if r["status"] in counts:
                 counts[r["status"]] += 1
 
+        # The log is platform-wide (no institute column). With several
+        # institutes only the platform owner may read other tenants' addresses.
+        platform_view = teacher_allowed_course_ids(session) is None
+        if not platform_view:
+            recent = []
         return {
             "success": True,
             "configured": _m.is_configured(),
             "from_name": os.getenv("SMTP_FROM_NAME", "CDAC Attendance"),
-            "smtp_user": os.getenv("SMTP_USER", ""),
+            "smtp_user": os.getenv("SMTP_USER", "") if platform_view else "",
             "base_url": _m.base_url(),
             "recent": recent,
             "recent_counts": counts,
@@ -2982,6 +3145,7 @@ def require_superadmin(session: Optional[Dict[str, Any]] = Depends(get_current_s
         raise HTTPException(status_code=401, detail="Authentication required")
     if (session.get("user_info") or {}).get("role") != "superadmin":
         raise HTTPException(status_code=403, detail="Platform owner access required")
+    _refuse_until_password_changed(session)
     return session
 
 
@@ -3208,6 +3372,8 @@ async def platform_set_active(institute_id: int, data: dict = Body(...),
         conn.execute("UPDATE institutes SET is_active = ? WHERE id = ?",
                      (active, institute_id))
         conn.commit()
+        if not active:
+            SessionManager.revoke(institute_id=institute_id)
     except HTTPException:
         raise
     except Exception as e:
@@ -3519,7 +3685,7 @@ async def detect_attendance(image_data: DetectionImage, session: Dict[str, Any] 
         image_array = np.array(image)
         
         # Use buffalo_l for detection (same as registration)
-        detected_faces = asian_face_recognizer.detect_faces_optimized(image_array)
+        detected_faces = await run_in_threadpool(asian_face_recognizer.detect_faces_optimized, image_array)
         
         if len(detected_faces) == 0:
             return {
@@ -3537,7 +3703,7 @@ async def detect_attendance(image_data: DetectionImage, session: Dict[str, Any] 
         
         for face_data in detected_faces:
             # --- ANTI-SPOOFING GATE ---
-            liveness = anti_spoof_checker.check(image_array, face_data['location'])
+            liveness = await run_in_threadpool(anti_spoof_checker.check, image_array, face_data['location'])
             if not liveness['is_real']:
                 spoofed_faces += 1
                 face_location = face_data['location']
@@ -3625,11 +3791,23 @@ async def detect_attendance(image_data: DetectionImage, session: Dict[str, Any] 
 
                         slot_key = cached["slot_key"]
                         subject_id = cached["subject_id"]
+                        if not slot_key:
+                            # Outside every slot. A row with no session_type
+                            # gets a full day's credit in reports, so an
+                            # evening scan must not write one.
+                            recognized_students.append({
+                                "student_id": student_id,
+                                "student_name": student_name,
+                                "status": "outside_slot",
+                                "message": "Attendance can only be marked during slot hours.",
+                                "location": face_data['location'],
+                            })
+                            continue
                         cursor.execute('''
                             INSERT INTO attendance (student_id, date, time_in, is_manual, is_late,
                                                     course_id, session_type, subject_id)
                             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                        ''', (student_id, today, datetime.now().time().strftime('%H:%M:%S'),
+                        ''', (student_id, today, datetime.now(timezone).strftime('%H:%M:%S'),
                               False, late, s_course_id, slot_key, subject_id))
 
                         wrote_in_frame = True
@@ -3764,7 +3942,9 @@ async def get_system_status(response: Response):
         attendance_system.conn.execute("SELECT 1 FROM students LIMIT 1").fetchone()
     except Exception as e:
         db_ok = False
-        db_error = str(e)
+        # Public endpoint: the exception text (paths, schema) goes to the log only.
+        print(f"[HEALTH] database check failed: {e}")
+        db_error = "database check failed"
 
     healthy = db_ok
     # A non-200 is what makes this usable as a cron/monitoring target.
@@ -4445,7 +4625,7 @@ async def get_holidays_api(session: Optional[Dict[str, Any]] = Depends(get_curre
     """Get holidays (teachers see global + their assigned batches)."""
     try:
         course_ids = None
-        if session and session.get("user_type") == "teacher":
+        if session and session.get("user_type") in ("teacher", "admin"):
             course_ids = teacher_allowed_course_ids(session)
         return attendance_system.get_holidays(course_ids)
     except Exception as e:
@@ -4481,6 +4661,10 @@ async def update_session_configuration(
         # write across the boundary.
         if data.get('course_id') is not None:
             assert_course_allowed(session, data['course_id'])
+        elif teacher_allowed_course_ids(session) is not None:
+            # No batch means "every batch on the platform" in the manager —
+            # only a single-institute deployment or a superadmin may do that.
+            raise HTTPException(status_code=400, detail="course_id is required")
 
         manager = get_slot_manager()
         success, message = manager.update_session_timing(
@@ -4918,6 +5102,8 @@ async def update_teacher(user_id: int, data: TeacherUpdate, session: Dict[str, A
                         (user_id, cid),
                     )
         attendance_system.conn.commit()
+        if data.password or data.is_active is False:
+            SessionManager.revoke(user_id=user_id)
         return {"success": True, "message": "Teacher updated"}
     except HTTPException:
         raise
@@ -4936,6 +5122,7 @@ async def delete_teacher(user_id: int, session: Dict[str, Any] = Depends(require
         cur.execute("DELETE FROM teacher_batches WHERE user_id = ?", (user_id,))
         cur.execute("DELETE FROM users WHERE id = ?", (user_id,))
         attendance_system.conn.commit()
+        SessionManager.revoke(user_id=user_id)
         return {"success": True, "message": "Teacher deleted"}
     except HTTPException:
         raise
@@ -5061,6 +5248,7 @@ async def delete_student(student_id: int, session: Dict[str, Any] = Depends(requ
         
         # Delete student's attendance records
         cursor.execute('DELETE FROM attendance WHERE student_id = ?', (student_id,))
+        cursor.execute('DELETE FROM slot_attendance WHERE student_id = ?', (student_id,))
         
         # Delete student's face encodings  
         cursor.execute('DELETE FROM face_encodings WHERE student_id = ?', (student_id,))
@@ -5069,6 +5257,7 @@ async def delete_student(student_id: int, session: Dict[str, Any] = Depends(requ
         cursor.execute('DELETE FROM students WHERE id = ?', (student_id,))
         
         attendance_system.conn.commit()
+        SessionManager.revoke(student_id=student_id)
         
         # Reload face encodings after deletion
         attendance_system.load_student_faces()
@@ -5103,6 +5292,7 @@ async def reset_student_password(student_id: int, session: Dict[str, Any] = Depe
             (hash_password(new_pw), student_id),
         )
         attendance_system.conn.commit()
+        SessionManager.revoke(student_id=student_id)
         return {"success": True, "message": f"Password reset to: {new_pw}", "password": new_pw}
     except HTTPException:
         raise
@@ -5125,6 +5315,7 @@ async def reset_teacher_password(user_id: int, data: dict = Body(default={}),
             (hash_password(new_pw), user_id),
         )
         attendance_system.conn.commit()
+        SessionManager.revoke(user_id=user_id)
         return {"success": True, "message": f"Password reset to: {new_pw}", "password": new_pw}
     except HTTPException:
         raise
@@ -5278,7 +5469,9 @@ async def bulk_upload_students(background_tasks: BackgroundTasks, file: UploadFi
     Students are created with status 'pending_registration' and no face.
     """
     try:
-        content = await file.read()
+        content = await file.read(MAX_REQUEST_BYTES + 1)
+        if len(content) > MAX_REQUEST_BYTES:
+            return {"success": False, "message": "File too large"}
         text = content.decode('utf-8-sig')  # tolerate a BOM from Excel
         reader = csv.DictReader(StringIO(text))
 
@@ -5294,12 +5487,17 @@ async def bulk_upload_students(background_tasks: BackgroundTasks, file: UploadFi
         cursor = attendance_system.conn.cursor()
 
         # Build a name -> id map of batches for resolving the 'batch' column.
+        allowed = teacher_allowed_course_ids(session)  # None = no limit
+        # Only batches this caller may use: two institutes can both have a
+        # "Batch A", and the other one's must never win the name lookup.
         batch_by_name = {
             r[1].strip().lower(): r[0]
-            for r in cursor.execute("SELECT id, name FROM courses").fetchall()
+            for r in cursor.execute("SELECT id, name FROM courses ORDER BY id").fetchall()
+            if allowed is None or r[0] in allowed
         }
-        allowed = teacher_allowed_course_ids(session)  # None = admin (all)
-        default_course_id = 1
+        # A row with no batch goes to the caller's first batch, not to
+        # course 1, which may belong to another institute.
+        default_course_id = 1 if allowed is None else (min(allowed) if allowed else None)
 
         def get(row, key):
             # case-insensitive column access
@@ -5716,12 +5914,23 @@ async def bulk_mark_attendance_api(data: dict = Body(...),
                         "DELETE FROM attendance WHERE student_id = ? AND date = ? AND session_type = ?",
                         (sid, the_date, session_type),
                     )
+                    affected += cur.rowcount
+                    # The kiosk's "already marked" check reads slot_attendance;
+                    # leaving its row would block the student from scanning again.
+                    cur.execute(
+                        "DELETE FROM slot_attendance WHERE student_id = ? AND date = ? AND slot_id = ?",
+                        (sid, the_date, session_type),
+                    )
                 else:
                     cur.execute(
                         "DELETE FROM attendance WHERE student_id = ? AND date = ?",
                         (sid, the_date),
                     )
-                affected += cur.rowcount
+                    affected += cur.rowcount
+                    cur.execute(
+                        "DELETE FROM slot_attendance WHERE student_id = ? AND date = ?",
+                        (sid, the_date),
+                    )
 
         attendance_system.conn.commit()
         scope = f"session '{session_type}'" if session_type else "the whole day"
@@ -7240,7 +7449,8 @@ async def institute_report_api(month: Optional[str] = None,
             except (ValueError, AttributeError):
                 return {"success": False, "message": "month must look like 2026-08"}
 
-        rep = _reports.institute_report(year, mon, threshold)
+        rep = _reports.institute_report(year, mon, threshold,
+                                        course_ids=teacher_allowed_course_ids(session))
         return {"success": True, "report": rep}
     except Exception as e:
         return {"success": False, "message": str(e)}
@@ -7265,7 +7475,8 @@ async def institute_export(month: Optional[str] = None,
             except (ValueError, AttributeError):
                 return {"success": False, "message": "month must look like 2026-08"}
 
-        rep = _reports.institute_report(year, mon, threshold)
+        rep = _reports.institute_report(year, mon, threshold,
+                                        course_ids=teacher_allowed_course_ids(session))
 
         out = StringIO()
         w = csv.writer(out)
@@ -7330,7 +7541,7 @@ async def bulk_export_attendance(
             tuple(scope_params))
         students = cursor.fetchall()
 
-        # The per-day counts below aggregate slot_attendance directly rather
+        # The per-day counts below aggregate attendance directly rather
         # than walking `students`, so they need the same restriction. An empty
         # roster must produce an empty IN (), not an unfiltered count.
         student_ids = [r[0] for r in students]
@@ -7357,9 +7568,9 @@ async def bulk_export_attendance(
             per_day = {}
             for row in cursor.execute(
                 "SELECT date,"
-                " COUNT(DISTINCT CASE WHEN slot_id LIKE 'morning%' THEN student_id END),"
-                " COUNT(DISTINCT CASE WHEN slot_id LIKE 'afternoon%' THEN student_id END),"
-                " COUNT(DISTINCT student_id) FROM slot_attendance"
+                " COUNT(DISTINCT CASE WHEN (session_type LIKE 'morning%' OR session_type IS NULL) THEN student_id END),"
+                " COUNT(DISTINCT CASE WHEN (session_type LIKE 'afternoon%' OR session_type IS NULL) THEN student_id END),"
+                " COUNT(DISTINCT student_id) FROM attendance"
                 " WHERE date BETWEEN ? AND ?" + day_scope +
                 " GROUP BY date",
                 tuple([start_date, end_date] + day_params)
@@ -7370,11 +7581,11 @@ async def bulk_export_attendance(
             # grouped query rather than folding into the one above.
             for row in cursor.execute(
                 "SELECT date, COUNT(*) FROM ("
-                "  SELECT date, student_id FROM slot_attendance"
+                "  SELECT date, student_id FROM attendance"
                 "  WHERE date BETWEEN ? AND ?" + day_scope +
                 "  GROUP BY date, student_id"
-                "  HAVING SUM(CASE WHEN slot_id LIKE 'morning%' THEN 1 ELSE 0 END) > 0"
-                "     AND SUM(CASE WHEN slot_id LIKE 'afternoon%' THEN 1 ELSE 0 END) > 0"
+                "  HAVING SUM(CASE WHEN (session_type LIKE 'morning%' OR session_type IS NULL) THEN 1 ELSE 0 END) > 0"
+                "     AND SUM(CASE WHEN (session_type LIKE 'afternoon%' OR session_type IS NULL) THEN 1 ELSE 0 END) > 0"
                 ") GROUP BY date",
                 tuple([start_date, end_date] + day_params)
             ).fetchall():
@@ -7418,9 +7629,9 @@ async def bulk_export_attendance(
             if student_ids:
                 for sid, d, morn, aft in cursor.execute(
                     "SELECT student_id, date,"
-                    " SUM(CASE WHEN slot_id LIKE 'morning%' THEN 1 ELSE 0 END),"
-                    " SUM(CASE WHEN slot_id LIKE 'afternoon%' THEN 1 ELSE 0 END)"
-                    " FROM slot_attendance WHERE date BETWEEN ? AND ?" + day_scope +
+                    " SUM(CASE WHEN (session_type LIKE 'morning%' OR session_type IS NULL) THEN 1 ELSE 0 END),"
+                    " SUM(CASE WHEN (session_type LIKE 'afternoon%' OR session_type IS NULL) THEN 1 ELSE 0 END)"
+                    " FROM attendance WHERE date BETWEEN ? AND ?" + day_scope +
                     " GROUP BY student_id, date",
                     tuple([start_date, end_date] + day_params)
                 ).fetchall():
@@ -7476,17 +7687,17 @@ async def bulk_export_attendance(
                 date_str = current_date.strftime('%Y-%m-%d')
                 day_name = current_date.strftime('%A')
                 
-                # Same calculations using slot_attendance
-                cursor.execute('SELECT COUNT(DISTINCT student_id) FROM slot_attendance WHERE date = ? AND slot_id LIKE "morning%"', (date_str,))
+                # Same calculations, from attendance (what reports read)
+                cursor.execute("SELECT COUNT(DISTINCT student_id) FROM attendance WHERE date = ? AND (session_type LIKE 'morning%' OR session_type IS NULL)" + day_scope, tuple([date_str] + day_params))
                 morning_count = cursor.fetchone()[0]
                 
-                cursor.execute('SELECT COUNT(DISTINCT student_id) FROM slot_attendance WHERE date = ? AND slot_id LIKE "afternoon%"', (date_str,))
+                cursor.execute("SELECT COUNT(DISTINCT student_id) FROM attendance WHERE date = ? AND (session_type LIKE 'afternoon%' OR session_type IS NULL)" + day_scope, tuple([date_str] + day_params))
                 afternoon_count = cursor.fetchone()[0]
                 
-                cursor.execute('''SELECT student_id FROM slot_attendance WHERE date = ? GROUP BY student_id HAVING SUM(CASE WHEN slot_id LIKE 'morning%' THEN 1 ELSE 0 END) > 0 AND SUM(CASE WHEN slot_id LIKE 'afternoon%' THEN 1 ELSE 0 END) > 0''', (date_str,))
+                cursor.execute('''SELECT student_id FROM attendance WHERE date = ?''' + day_scope + ''' GROUP BY student_id HAVING SUM(CASE WHEN (session_type LIKE 'morning%' OR session_type IS NULL) THEN 1 ELSE 0 END) > 0 AND SUM(CASE WHEN (session_type LIKE 'afternoon%' OR session_type IS NULL) THEN 1 ELSE 0 END) > 0''', tuple([date_str] + day_params))
                 full_day_count = len(cursor.fetchall())
                 
-                cursor.execute('SELECT COUNT(DISTINCT student_id) FROM slot_attendance WHERE date = ?', (date_str,))
+                cursor.execute('SELECT COUNT(DISTINCT student_id) FROM attendance WHERE date = ?' + day_scope, tuple([date_str] + day_params))
                 total_present_students = cursor.fetchone()[0]
                 half_day_count = total_present_students - full_day_count
                 
@@ -7808,11 +8019,19 @@ async def get_today_slot_attendance(session: Dict[str, Any] = Depends(require_te
         print(f"Error loading slot attendance: {e}")
         return []
 
+def _analytics_scope(session, course_id):
+    """Batches an analytics request may cover; 403 for a batch not the caller's."""
+    if course_id is not None:
+        assert_course_allowed(session, course_id)
+    return teacher_allowed_course_ids(session)
+
+
 @app.get("/api/attendance/analytics/class")
 async def get_class_analytics_data(days: int = 14, course_id: Optional[int] = None, session: Dict[str, Any] = Depends(require_teacher_or_admin)):
     """Endpoint for comprehensive class analytics (optionally scoped to a batch)."""
+    scope = _analytics_scope(session, course_id)
     try:
-        return analytics_manager.get_class_analytics(days=days, course_id=course_id)
+        return analytics_manager.get_class_analytics(days=days, course_id=course_id, scope=scope)
     except Exception as e:
         print(f"Error in class analytics API: {e}")
         return {"success": False, "message": str(e)}
@@ -7820,24 +8039,27 @@ async def get_class_analytics_data(days: int = 14, course_id: Optional[int] = No
 @app.get("/api/analytics/heatmap")
 async def get_heatmap_data(days: int = 90, course_id: Optional[int] = None, session: Dict[str, Any] = Depends(require_teacher_or_admin)):
     """Per-day attendance % for calendar heatmap"""
+    scope = _analytics_scope(session, course_id)
     try:
-        return analytics_manager.get_heatmap_data(days=days, course_id=course_id)
+        return analytics_manager.get_heatmap_data(days=days, course_id=course_id, scope=scope)
     except Exception as e:
         return {"success": False, "message": str(e)}
 
 @app.get("/api/analytics/day-of-week")
 async def get_day_of_week_data(days: int = 60, course_id: Optional[int] = None, session: Dict[str, Any] = Depends(require_teacher_or_admin)):
     """Average attendance % per weekday"""
+    scope = _analytics_scope(session, course_id)
     try:
-        return analytics_manager.get_day_of_week_stats(days=days, course_id=course_id)
+        return analytics_manager.get_day_of_week_stats(days=days, course_id=course_id, scope=scope)
     except Exception as e:
         return {"success": False, "message": str(e)}
 
 @app.get("/api/analytics/at-risk")
 async def get_at_risk_data(threshold: int = 75, course_id: Optional[int] = None, session: Dict[str, Any] = Depends(require_teacher_or_admin)):
     """All students below attendance threshold with streak info"""
+    scope = _analytics_scope(session, course_id)
     try:
-        return analytics_manager.get_at_risk_students(threshold=threshold, course_id=course_id)
+        return analytics_manager.get_at_risk_students(threshold=threshold, course_id=course_id, scope=scope)
     except Exception as e:
         return {"success": False, "message": str(e)}
 
@@ -7900,12 +8122,17 @@ async def get_live_attendance_count(course_id: Optional[int] = None,
         }
 
 @app.post("/api/detect_attendance_slots")
-async def detect_attendance_with_slots(image_data: DetectionImage,
-                                       session: Optional[Dict[str, Any]] = Depends(get_current_session)):
+async def detect_attendance_with_slots(request: Request,
+                                       image_data: Optional[DetectionImage] = None,
+                                       session: Dict[str, Any] = Depends(require_staff_or_terminal)):
     """Enhanced detection with slot-based attendance marking.
 
     When opened as a batch terminal (terminal session), only students of that
     batch are marked; others are reported as not-in-batch.
+
+    Takes the frame either as a raw image/jpeg body (what the kiosk sends) or
+    as base64 inside JSON (what the staff page sends, and what every client
+    sent before). See frame_bytes_from().
     """
     if not FACE_RECOGNITION_AVAILABLE:
         return {"success": False, "message": "Face recognition not available"}
@@ -7935,22 +8162,19 @@ async def detect_attendance_with_slots(image_data: DetectionImage,
             terminal_batch_ids = set()
 
     try:
-        # Convert base64 to image (same as existing detect_attendance)
-        if image_data.image_data.startswith('data:image'):
-            image_data_clean = image_data.image_data.split(',')[1]
-        else:
-            image_data_clean = image_data.image_data
-        
-        image_bytes = base64.b64decode(image_data_clean)
+        image_bytes = await frame_bytes_from(request, image_data)
+        if not image_bytes:
+            return {"success": False, "message": "No image data",
+                    "faces_detected": 0}
         image = Image.open(io.BytesIO(image_bytes))
-        
+
         if image.mode != 'RGB':
             image = image.convert('RGB')
-        
+
         image_array = np.array(image)
         
         # Use existing face detection
-        detected_faces = asian_face_recognizer.detect_faces_optimized(image_array)
+        detected_faces = await run_in_threadpool(asian_face_recognizer.detect_faces_optimized, image_array)
         
         if len(detected_faces) == 0:
             return {
@@ -7971,7 +8195,7 @@ async def detect_attendance_with_slots(image_data: DetectionImage,
         
         for face_data in detected_faces:
             # --- ANTI-SPOOFING GATE ---
-            liveness = anti_spoof_checker.check(image_array, face_data['location'])
+            liveness = await run_in_threadpool(anti_spoof_checker.check, image_array, face_data['location'])
             if not liveness['is_real']:
                 spoofed_faces += 1
                 face_location = face_data['location']
@@ -8100,6 +8324,17 @@ async def detect_attendance_with_slots(image_data: DetectionImage,
                                 "left": int(face_location[3])
                             }
                         })
+                    else:
+                        # Any other failure ("Student not found or inactive",
+                        # an exception inside the manager) used to vanish: the
+                        # face was neither counted nor reported.
+                        recognized_students.append({
+                            "student_id": student_id,
+                            "name": student_name,
+                            "confidence": float(best_similarity),
+                            "status": "error",
+                            "message": attendance_result.get('message', 'Could not mark attendance'),
+                        })
                 else:
                     unknown_faces += 1
             else:
@@ -8203,30 +8438,31 @@ if __name__ == "__main__":
             # Create self-signed certificate with dynamic host
             subprocess.run([
                 "openssl", "req", "-x509", "-newkey", "rsa:4096", 
-                "-keyout", key_file, "-out", cert_file, "-days", "365", "-nodes",
+                # 10 years: a self-signed cert that lapses after one silently
+                # breaks every kiosk. healthcheck.sh warns 30 days before expiry.
+                "-keyout", key_file, "-out", cert_file, "-days", "3650", "-nodes",
                 "-subj", f"/C=IN/ST=Maharashtra/L=Mumbai/O=CDAC/CN={display_host}"
             ], check=True)
             print("[OK] SSL certificates generated!")
-        except subprocess.CalledProcessError:
+        except (subprocess.CalledProcessError, FileNotFoundError):
+            # No HTTP fallback: the session cookie is Secure and kiosk cameras
+            # need HTTPS, so an HTTP server only looks up. Fail loudly instead.
             print("[ERROR] Failed to generate SSL certificates. Install OpenSSL first.")
-            print(f"[STATS] Running on HTTP: http://{display_host}:{port}/")
-            uvicorn.run("main_with_face_recognition:app", host=host, port=port)
-            exit()
+            raise SystemExit(1)
     
     # Run with HTTPS
     print(f"[INFO] HTTPS Dashboard: https://{display_host}:{port}/")
     print("[WARN]  You may see a security warning - click 'Advanced' -> 'Proceed to site (unsafe)'")
     print("[TIP] Tip: Bookmark the HTTPS URL to avoid the warning next time")
     
-    try:
-        uvicorn.run(
-            "main_with_face_recognition:app", 
-            host=host, 
-            port=port,
-            ssl_keyfile=key_file,
-            ssl_certfile=cert_file
-        )
-    except Exception as e:
-        print(f"[ERROR] HTTPS failed: {e}")
-        print(f"[STATS] Falling back to HTTP: http://{display_host}:{port}/")
-        uvicorn.run("main_with_face_recognition:app", host=host, port=port)
+    # `app` itself, not the "main_with_face_recognition:app" string: this file
+    # runs as __main__, so the string made uvicorn import it a second time and
+    # load every face model twice. No HTTP fallback on error (see above): an
+    # unreadable key.pem should stop here, visibly, in the journal.
+    uvicorn.run(
+        app,
+        host=host,
+        port=port,
+        ssl_keyfile=key_file,
+        ssl_certfile=cert_file
+    )

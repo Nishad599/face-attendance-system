@@ -35,7 +35,6 @@ Idempotent — safe to run multiple times. Backs up SQLite first.
 """
 
 import os
-import shutil
 import sys
 from datetime import datetime
 
@@ -54,7 +53,14 @@ def backup_db():
     os.makedirs("backups", exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     dest = os.path.join("backups", f"attendance.db.migrate9-{stamp}")
-    shutil.copy2(DB_PATH, dest)
+    # SQLite's online backup, not a file copy: recent commits still sitting in
+    # attendance.db-wal are missing from a plain copy of the main file.
+    import sqlite3
+    src, dst = sqlite3.connect(DB_PATH), sqlite3.connect(dest)
+    with dst:
+        src.backup(dst)
+    dst.close()
+    src.close()
     print(f"[OK] Backed up SQLite DB -> {dest}")
 
 
@@ -170,6 +176,9 @@ def migrate(dry_run=False):
         print(f"[ERROR] could not create {INDEX_NAME}: {err}")
         print("        The table still has duplicates, or the backend rejected "
               "the expression index. Nothing else was changed.")
+        conn.commit()
+        conn.close()
+        sys.exit(1)     # a deploy must stop here, not carry on as if it worked
 
     conn.commit()
     conn.close()

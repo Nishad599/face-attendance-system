@@ -10,7 +10,11 @@ def create_student_photo_directory(student_id, student_name):
     clean_name = re.sub(r'[-\s]+', '_', clean_name)
     
     # Create directory name: StudentID_StudentName
-    dir_name = f"{student_id}_{clean_name}"
+    # A roll number like "../static/x" would otherwise climb out of
+    # student_photos/ (into the publicly served static/). Normal roll numbers
+    # are unchanged, so existing folders keep their names.
+    safe_roll = re.sub(r'[\\/]|\.\.', '_', str(student_id))
+    dir_name = f"{safe_roll}_{clean_name}"
     student_dir = os.path.join('student_photos', dir_name)
     
     # Create directory if it doesn't exist
