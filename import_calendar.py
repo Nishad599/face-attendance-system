@@ -173,13 +173,21 @@ def upsert_holiday(conn, course_id, r, dry):
         if not dry:
             # `type` is NOT NULL in the real schema — omitting it crashed the
             # first production import.
-            existing = conn.execute(
-                "SELECT id FROM holidays WHERE date = ? AND "
-                "(course_id = ? OR course_id IS NULL)", (ds, course_id)).fetchone()
+            # Only this batch's own row. Matching the all-batches (NULL) row
+            # and rewriting its course_id turned an institute-wide holiday
+            # into one batch's holiday, and every other batch lost the day.
+            if course_id is None:
+                existing = conn.execute(
+                    "SELECT id FROM holidays WHERE date = ? AND course_id IS NULL",
+                    (ds,)).fetchone()
+            else:
+                existing = conn.execute(
+                    "SELECT id FROM holidays WHERE date = ? AND course_id = ?",
+                    (ds, course_id)).fetchone()
             if existing:
                 conn.execute(
-                    "UPDATE holidays SET name = ?, type = 'holiday', course_id = ? WHERE id = ?",
-                    (title, course_id, existing[0]))
+                    "UPDATE holidays SET name = ?, type = 'holiday' WHERE id = ?",
+                    (title, existing[0]))
             else:
                 conn.execute(
                     "INSERT INTO holidays (date, name, type, course_id) VALUES (?, ?, 'holiday', ?)",

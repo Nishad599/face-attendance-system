@@ -100,15 +100,27 @@ def record_alert(student_id, period, rate, kind="low_attendance"):
 
 
 def admin_emails():
+    """[(address, course_ids)] — course_ids is the admin's own institute's
+    batches, or None (no limit) on a single-institute deployment."""
+    import tenancy
     conn = get_connection()
     cur = conn.cursor()
-    cur.execute(
-        "SELECT COALESCE(NULLIF(email, ''), username) FROM users "
-        "WHERE role = 'admin' AND is_active = 1"
-    )
-    rows = [r[0] for r in cur.fetchall()]
+    try:
+        cur.execute(
+            "SELECT COALESCE(NULLIF(email, ''), username), institute_id FROM users "
+            "WHERE role = 'admin' AND is_active = 1"
+        )
+    except Exception:  # pre-migrate_phase10: no institute_id column
+        cur.execute(
+            "SELECT COALESCE(NULLIF(email, ''), username), NULL FROM users "
+            "WHERE role = 'admin' AND is_active = 1"
+        )
+    rows = cur.fetchall()
+    single = tenancy.is_single_tenant(conn)
+    out = [(addr, None if single else tenancy.course_ids_for_institute(conn, inst))
+           for addr, inst in rows if looks_like_email(addr)]
     conn.close()
-    return [r for r in rows if looks_like_email(r)]
+    return out
 
 
 def looks_like_email(value):
@@ -189,11 +201,13 @@ def main():
     if args.admin_digest:
         print("\n--- admin digest ---")
         today = date.today()
-        rep = reports.institute_report(today.year, today.month, args.threshold)
         recipients = admin_emails()
         if not recipients:
             print("  [skip] no admin account has a valid email address")
-        for addr in recipients:
+        for addr, scope in recipients:
+            # Each admin gets their own institute only, never the platform's.
+            rep = reports.institute_report(today.year, today.month, args.threshold,
+                                           course_ids=scope)
             if args.dry_run:
                 print(f"  [dry] {addr}: {rep['batch_count']} batches, "
                       f"avg {rep['avg_rate']}%, {rep['at_risk_total']} at risk")

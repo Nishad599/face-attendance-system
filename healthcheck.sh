@@ -66,6 +66,19 @@ except Exception:
 PY
 }
 
+# The self-signed cert expiring breaks every kiosk with no warning. Warn 30
+# days ahead, at most once a day (this script runs every few minutes).
+if [ -f cert.pem ] && command -v openssl >/dev/null 2>&1    && ! openssl x509 -checkend 2592000 -noout -in cert.pem >/dev/null 2>&1; then
+    MARK="logs/.cert-warned-$(date +%Y%m%d)"
+    if [ ! -f "$MARK" ]; then
+        touch "$MARK"
+        echo "[$STAMP] WARNING cert.pem expires within 30 days"
+        notify "[attendance] HTTPS certificate expires soon on $(hostname)" "cert.pem expires: $(openssl x509 -enddate -noout -in cert.pem)
+Renew: move cert.pem and key.pem aside and restart the app (it makes a new
+10-year one), then accept the new certificate once on each kiosk."
+    fi
+fi
+
 CODE="$(curl -sk -o /dev/null -w '%{http_code}' -m "$TIMEOUT" "$URL" 2>/dev/null)"
 
 if [ "$CODE" = "200" ]; then
@@ -110,8 +123,13 @@ if [ "$DO_RESTART" -eq 1 ]; then
     else
         ./restart.sh >/dev/null 2>&1
     fi
-    sleep 10
-    CODE2="$(curl -sk -o /dev/null -w '%{http_code}' -m "$TIMEOUT" "$URL" 2>/dev/null)"
+    # Loading the face models takes a while; 10s was too short and reported a
+    # successful restart as FAILED.
+    for _ in $(seq 1 12); do
+        sleep 5
+        CODE2="$(curl -sk -o /dev/null -w '%{http_code}' -m "$TIMEOUT" "$URL" 2>/dev/null)"
+        [ "$CODE2" = "200" ] && break
+    done
     if [ "$CODE2" = "200" ]; then
         echo "[$STAMP] recovered after restart"
         echo 0 > "$STATE_FILE"

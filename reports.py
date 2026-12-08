@@ -37,14 +37,14 @@ def previous_month(today: date = None):
 
 
 def _holiday_dates(cur, course_id):
-    out = set()
-    cur.execute("SELECT date FROM holidays WHERE course_id IS NULL OR course_id = ?", (course_id,))
-    for row in cur.fetchall():
-        try:
-            out.add(datetime.strptime(str(row[0])[:10], "%Y-%m-%d").date())
-        except (ValueError, TypeError):
-            continue
-    return out
+    """Holidays for this batch — see working_days.holiday_dates for the rule.
+
+    Every report figure a student or a teacher is shown depends on this set, so
+    the institute scoping added in Phase 10 is defined once and shared rather
+    than re-expressed here.
+    """
+    import working_days
+    return working_days.holiday_dates(cur, course_id)
 
 
 def _working_days(start, end, holidays):
@@ -278,10 +278,14 @@ def teacher_monthly_report(course_id: int, year: int, month: int, at_risk_thresh
     students = cur.fetchall()
 
     half_day = _half_day_enabled(cur, course_id)
-    rows, rate_sum = [], 0.0
+    rows, rate_sum, counted = [], 0.0, 0
     for sid, roll, name, joining in students:
         fig = _student_figures(cur, sid, start, end, holidays, joining, half_day)
-        rate_sum += fig["rate"]
+        # A student with no working days (all leave, or not joined yet) has
+        # no rate; counting their 0% halved a 90% batch with two students.
+        if fig["working"]:
+            rate_sum += fig["rate"]
+            counted += 1
         rows.append({"roll_no": roll, "name": name,
                      "present": fig["present_days"],
                      "working_days": len(fig["working"]),
@@ -303,7 +307,8 @@ def teacher_monthly_report(course_id: int, year: int, month: int, at_risk_thresh
         "period": f"{start:%d %b} - {end:%d %b %Y}",
         "total_students": len(students),
         "working_days": len(work),
-        "avg_rate": round(rate_sum / len(students), 1) if students else 0.0,
+        "avg_rate": round(rate_sum / counted, 1) if counted else 0.0,
+        "counted_students": counted,
         "at_risk": at_risk,
         "at_risk_count": len(at_risk),
         "students": rows,
@@ -381,17 +386,23 @@ def student_cumulative_report(student_db_id: int, at_risk_threshold: float = 75.
     }
 
 
-def institute_report(year: int, month: int, at_risk_threshold: float = 75.0):
+def institute_report(year: int, month: int, at_risk_threshold: float = 75.0,
+                     course_ids=None):
     """Every active batch in one view — the admin-level report teachers'
-    per-batch exports cannot give."""
+    per-batch exports cannot give.
+
+    `course_ids` limits it to one institute's batches (None = every batch, for
+    a single-institute deployment or a superadmin).
+    """
     conn = get_connection()
     cur = conn.cursor()
     cur.execute("SELECT id, name FROM courses WHERE is_active = 1 ORDER BY name")
-    batches = [(r[0], r[1]) for r in cur.fetchall()]
+    batches = [(r[0], r[1]) for r in cur.fetchall()
+               if course_ids is None or r[0] in course_ids]
     conn.close()
 
     rows = []
-    total_students = at_risk_total = 0
+    total_students = at_risk_total = counted_total = 0
     rate_sum = 0.0
     for cid, cname in batches:
         rep = teacher_monthly_report(cid, year, month, at_risk_threshold)
@@ -408,7 +419,8 @@ def institute_report(year: int, month: int, at_risk_threshold: float = 75.0):
         at_risk_total += rep["at_risk_count"]
         # Weight each batch by its student count so a 4-student batch does not
         # swing the institute average as hard as a 60-student one.
-        rate_sum += rep["avg_rate"] * rep["total_students"]
+        rate_sum += rep["avg_rate"] * rep.get("counted_students", 0)
+        counted_total += rep.get("counted_students", 0)
 
     start, end = month_bounds(year, month)
     rows.sort(key=lambda r: r["avg_rate"])
@@ -419,7 +431,7 @@ def institute_report(year: int, month: int, at_risk_threshold: float = 75.0):
         "batch_count": len(rows),
         "total_students": total_students,
         "at_risk_total": at_risk_total,
-        "avg_rate": round(rate_sum / total_students, 1) if total_students else 0.0,
+        "avg_rate": round(rate_sum / counted_total, 1) if counted_total else 0.0,
     }
 
 

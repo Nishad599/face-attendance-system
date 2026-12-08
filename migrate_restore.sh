@@ -168,8 +168,10 @@ log "dependencies installed"
 
 # ---------------------------------------------------------------- migrate + verify
 log "applying migrations…"
-for m in migrate_phase1.py migrate_phase2.py migrate_phase3.py; do
-    [ -f "$m" ] && ./venv/bin/python "$m" >/dev/null 2>&1 && log "  ran $m"
+# Every phase, in numeric order (this used to run only 1-3, silently).
+for m in $(ls migrate_phase*.py | sort -V); do
+    ./venv/bin/python "$m" || fail "$m failed (output above)"
+    log "  ran $m"
 done
 
 echo ""

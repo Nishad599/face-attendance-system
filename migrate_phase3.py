@@ -4,7 +4,6 @@ Idempotent — safe to run multiple times. Backs up SQLite first if SQLite is us
 Works on both SQLite and PostgreSQL via db.py.
 """
 import os
-import shutil
 from datetime import datetime
 from db import get_connection, is_postgres
 
@@ -20,7 +19,14 @@ def backup_db():
     os.makedirs("backups", exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     dest = os.path.join("backups", f"attendance.db.migrate3-{stamp}")
-    shutil.copy2(DB_PATH, dest)
+    # SQLite's online backup, not a file copy: recent commits still sitting in
+    # attendance.db-wal are missing from a plain copy of the main file.
+    import sqlite3
+    src, dst = sqlite3.connect(DB_PATH), sqlite3.connect(dest)
+    with dst:
+        src.backup(dst)
+    dst.close()
+    src.close()
     print(f"[OK] Backed up SQLite DB -> {dest}")
 
 

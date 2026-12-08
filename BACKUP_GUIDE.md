@@ -1,236 +1,66 @@
-# 📦 Backup & Restore Guide
+# Backup and restore
 
-## Quick Start
+One script makes backups: `backup_cron.sh`. (The old `backup.sh` copied the
+live database with `cp`, which misses recent writes held in
+`attendance.db-wal`, and pointed at a `restore.sh` that never existed. It is
+gone.)
 
-### Create a Full Backup
+## What a backup contains
+
+`backups/attendance-backup-<stamp>.tar.gz`, holding:
+
+- `database/attendance.db` — a consistent online snapshot (`sqlite3 .backup`),
+  checked with `PRAGMA quick_check` before it is archived
+  (or `database/attendance.sql` from `pg_dump` when `DATABASE_URL` is Postgres)
+- `student_photos/`
+- `env.backup` (your `.env` — SMTP and database credentials), `cert.pem`, `key.pem`
+
+The archive is `chmod 600` because it holds credentials.
+
+## Run it
+
 ```bash
-bash backup.sh
-```
-This creates a timestamped backup with everything: database, photos, code, and configuration.
-
-**Example output:**
-```
-📦 Starting backup: backup_20260326_120000
-✅ BACKUP COMPLETED SUCCESSFULLY
-📁 Backup Location: backups/backup_20260326_120000
-📊 Backup Size: 2.5GB
-📦 Archive created: backups/backup_20260326_120000.tar.gz (845MB)
+cd ~/student
+./backup_cron.sh --dry-run      # show what it would do
+./backup_cron.sh                # make a backup now
 ```
 
----
-
-## What Gets Backed Up
-
-### 1. **Database** (`database/`)
-- `attendance.db` - SQLite database with all student records and attendance data
-- `attendance_backup.sql` - SQL backup for human-readable format
-
-### 2. **Student Photos** (`student_photos/`)
-- All student registration photos organized by student ID and name
-- Maintains directory structure exactly as it is
-
-### 3. **Application Code** (`code/`)
-- `main_with_face_recognition.py` - Main API
-- `asian_face_model.py` - Face recognition model
-- `camera_manager.py` - Camera handling
-- `attendance_manager.py` - Attendance logic
-- And other Python modules
-
-### 4. **Configuration** (`config/`)
-- `requirements.txt` - Python dependencies
-- `.env` - Environment variables
-- `setup_database.py` - Database schema
-
-### 5. **Static Files & Templates**
-- HTML templates
-- CSS and JavaScript
-- Images and assets
-
----
-
-## Backup Structure
+Nightly at 01:30 (crontab -e):
 
 ```
-backups/
-├── backup_20260326_120000/           ← Timestamped backup directory
-│   ├── BACKUP_INFO.txt               ← Metadata about the backup
-│   ├── database/
-│   │   ├── attendance.db
-│   │   └── attendance_backup.sql
-│   ├── student_photos/
-│   │   ├── 250840325001_Aashi_chahal/
-│   │   ├── 250840325002_Abhinav_Dattatray_Thakare/
-│   │   └── ...
-│   ├── code/
-│   │   ├── main_with_face_recognition.py
-│   │   ├── asian_face_model.py
-│   │   └── ...
-│   ├── config/
-│   ├── templates/
-│   └── static/
-└── backup_20260326_120000.tar.gz     ← Compressed archive (optional)
+30 1 * * * cd $HOME/student && BACKUP_REMOTE=user@otherhost:/srv/attendance-backups ./backup_cron.sh >> logs/backup.log 2>&1
 ```
 
----
+- `RETAIN_DAYS` (default 14): archives and pre-migration copies
+  (`backups/attendance.db.migrate*`) older than this are deleted.
+- `BACKUP_REMOTE`: where each archive is also copied with `scp`. **Set it.**
+  A backup on the same disk is lost with that disk. It needs key-based ssh
+  from this server's user to the other host (`ssh-copy-id user@otherhost`).
+  Without it, every run logs a warning.
 
-## Restore from Backup
+## Restore
 
-### View Available Backups
+Stop the app first, and remove the WAL files. If an old `attendance.db-wal`
+is left next to a restored database, SQLite replays it into the restored file
+and corrupts it.
+
 ```bash
-ls backups/
+cd ~/student
+sudo systemctl stop attendance            # or ./stop.sh without systemd
+
+mkdir -p /tmp/restore && tar -xzf backups/attendance-backup-<stamp>.tar.gz -C /tmp/restore
+sqlite3 /tmp/restore/database/attendance.db 'PRAGMA quick_check;'   # must print: ok
+
+mv attendance.db attendance.db.before-restore-$(date +%Y%m%d-%H%M%S)
+rm -f attendance.db-wal attendance.db-shm
+cp /tmp/restore/database/attendance.db attendance.db
+cp -r /tmp/restore/student_photos/. student_photos/     # only if photos were lost
+
+sudo systemctl start attendance
 ```
 
-### Restore Specific Backup
-```bash
-bash restore.sh backup_20260326_120000
-```
+Postgres: `psql "$DATABASE_URL" < /tmp/restore/database/attendance.sql` into an
+empty database, with the app stopped.
 
-### Restore Steps
-1. ✅ Automatically stops the application
-2. ✅ Backs up your current database and photos (prefixed with `backup_` and `.before_restore`)
-3. ✅ Restores database, photos, code, and configuration
-4. ✅ Creates safety copies of previous versions
-
-### After Restore
-```bash
-# Review restored files (optional)
-cat backups/backup_20260326_120000/BACKUP_INFO.txt
-
-# Start the application
-bash start.sh
-
-# Check logs
-tail -f app.log
-```
-
----
-
-## Use Cases
-
-### 1. **Production Backup (Before Major Update)**
-```bash
-# Before updating code
-bash backup.sh
-
-# Make your changes
-# If issues occur, restore
-bash restore.sh backup_<timestamp>
-```
-
-### 2. **Daily Backup Schedule**
-Add to crontab:
-```bash
-# Backup every day at 2 AM
-0 2 * * * cd /home/user1/face-attendance-system && bash backup.sh >> backup.log 2>&1
-```
-
-### 3. **Archive Old Backups**
-```bash
-# Keep recent backups, compress old ones
-tar -czf backup_archive_$(date +%Y%m).tar.gz backups/backup_202603*/
-```
-
-### 4. **Copy Backup to External Drive/Cloud**
-```bash
-# Copy to external location
-cp -r backups/backup_20260326_120000 /mnt/backup_drive/
-
-# Or upload to cloud
-aws s3 cp backups/backup_20260326_120000.tar.gz s3://my-backups/
-```
-
----
-
-## Safety Features
-
-### Automatic Backups Created
-- When restoring, current files are automatically backed up:
-  - `attendance.db.before_restore`
-  - Current photos moved to `student_photos.backup_<timestamp>`
-  - Code files saved as `.py.before_restore`
-
-### Recovery from Mistakes
-```bash
-# If restore went wrong, revert to pre-restore state
-mv student_photos.backup_* student_photos
-cp attendance.db.before_restore attendance.db
-```
-
----
-
-## Backup Size & Storage
-
-| Component | Typical Size |
-|-----------|-------------|
-| Database | 50-500 MB |
-| Student Photos | 1-5 GB |
-| Code + Config | 50 MB |
-| **Total** | **1-6 GB** |
-| Compressed (.tar.gz) | 30-50% of original |
-
-**Recommendation:** Keep at least 3-5 recent backups on the system, archive older ones to external storage.
-
----
-
-## Manual Database-Only Backup
-
-If you only need to backup the database:
-```bash
-# Create SQL dump
-sqlite3 attendance.db ".backup '/path/to/backup.db'"
-
-# Or create SQL text file
-sqlite3 attendance.db ".dump" > database_backup.sql
-```
-
----
-
-## Troubleshooting
-
-### Backup fails with "Permission denied"
-```bash
-sudo bash backup.sh
-```
-
-### Restore is too slow (large photos)
-Skip photo restore and do it separately:
-```bash
-# Edit restore.sh and comment out photo restoration
-# Then manually restore photos
-cp -r backups/backup_20260326_120000/student_photos .
-```
-
-### Want to backup only specific parts
-Edit `backup.sh` and comment out the sections you don't need.
-
----
-
-## Best Practices
-
-✅ **Do:**
-- Backup before major changes
-- Test restore procedures occasionally
-- Keep backups in multiple locations
-- Archive old backups to external storage
-- Document what each backup contains
-
-❌ **Don't:**
-- Delete backups immediately
-- Store backups only on the same disk
-- Skip backup before updates
-- Ignore backup logs and errors
-
----
-
-## Questions?
-
-Check the backup execution status:
-```bash
-cat backups/backup_*/BACKUP_INFO.txt
-```
-
-View script details:
-```bash
-head -20 backup.sh
-head -20 restore.sh
-```
+Test a restore on a spare machine once in a while. A backup that has never
+been restored is a guess.

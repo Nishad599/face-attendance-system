@@ -8,6 +8,10 @@
 #   ./backup_cron.sh                 # normal run
 #   ./backup_cron.sh --dry-run       # show what it would do
 #   RETAIN_DAYS=30 ./backup_cron.sh  # override retention (default 14)
+#   BACKUP_REMOTE=user@host:/srv/backups ./backup_cron.sh
+#                                    # also copy the archive off this machine
+#                                    # (scp, key-based ssh). Set it: a backup
+#                                    # on the same disk dies with that disk.
 #
 # Cron — every night at 01:30:
 #   30 1 * * * cd /home/user1/face-attendance-system && ./backup_cron.sh >> logs/backup.log 2>&1
@@ -64,10 +68,10 @@ elif [ -f "attendance.db" ]; then
     if command -v sqlite3 >/dev/null 2>&1; then
         sqlite3 attendance.db ".backup '${STAGE}/database/attendance.db'" \
             || fail "sqlite3 .backup failed"
-        # Verify the snapshot actually opens and has the core table
-        sqlite3 "${STAGE}/database/attendance.db" \
-            "SELECT COUNT(*) FROM students;" >/dev/null 2>&1 \
-            || fail "backup verification failed — snapshot is unreadable"
+        # Verify every page, not just that one table opens: a counted
+        # students table says nothing about a corrupt attendance table.
+        [ "$(sqlite3 "${STAGE}/database/attendance.db" 'PRAGMA quick_check;' 2>&1)" = "ok" ] \
+            || fail "backup verification failed — PRAGMA quick_check did not return ok"
         log "  snapshot verified ($(sqlite3 "${STAGE}/database/attendance.db" 'SELECT COUNT(*) FROM students;') students)"
     else
         # No sqlite3 CLI — use Python's backup API, which is also a consistent
@@ -87,6 +91,8 @@ src = sqlite3.connect("attendance.db")
 out = sqlite3.connect(dest)
 with out:
     src.backup(out)
+if out.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+    sys.exit("quick_check failed")
 n = out.execute("SELECT COUNT(*) FROM students").fetchone()[0]
 out.close(); src.close()
 print(f"  snapshot verified ({n} students)")
@@ -125,6 +131,22 @@ if [ "${OLD}" -gt 0 ]; then
     find "${BACKUP_DIR}" -maxdepth 1 -name 'attendance-backup-*.tar.gz' \
          -mtime +"${RETAIN_DAYS}" -delete 2>/dev/null
     log "rotated out ${OLD} archive(s) older than ${RETAIN_DAYS} days"
+fi
+
+# Pre-migration copies (backups/attendance.db.migrate*) are written on every
+# deploy and were never deleted, nor purged of face data.
+find "${BACKUP_DIR}" -maxdepth 1 -name 'attendance.db.migrate*' \
+     -mtime +"${RETAIN_DAYS}" -delete 2>/dev/null
+
+# ---------------------------------------------------------------- offsite
+if [ -n "${BACKUP_REMOTE:-}" ]; then
+    if scp -q -o BatchMode=yes "${ARCHIVE}" "${BACKUP_REMOTE}/"; then
+        log "copied off-machine to ${BACKUP_REMOTE}"
+    else
+        log "WARNING: off-machine copy to ${BACKUP_REMOTE} failed"
+    fi
+else
+    log "WARNING: BACKUP_REMOTE not set; this backup exists only on this disk"
 fi
 
 TOTAL=$(find "${BACKUP_DIR}" -maxdepth 1 -name 'attendance-backup-*.tar.gz' 2>/dev/null | wc -l)

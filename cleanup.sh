@@ -49,7 +49,8 @@ echo "=== cleanup.sh (deep=$DEEP dry=$DRY) ==="
 if [ "$DRY" -eq 0 ] && [ -f "attendance.db" ]; then
   mkdir -p backups
   stamp="$(date +%Y%m%d-%H%M%S)"
-  cp attendance.db "backups/attendance.db.cleanup-$stamp"
+  # Online backup, not cp: cp misses commits still in attendance.db-wal.
+  python3 -c "import sqlite3,sys; s=sqlite3.connect('attendance.db'); d=sqlite3.connect(sys.argv[1]); s.backup(d); d.close(); s.close()"     "backups/attendance.db.cleanup-$stamp" || { echo "[ERR] DB backup failed; nothing removed"; exit 1; }
   echo "[OK] backed up DB -> backups/attendance.db.cleanup-$stamp"
 fi
 

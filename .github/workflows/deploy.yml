@@ -55,11 +55,24 @@ jobs:
     - name: Apply database migrations
       # Deploying code does not change the schema. Every migration is
       # idempotent, so running them on each deploy is safe.
+      #
+      # Every migrate_phase*.py, in numeric order, so a new phase cannot be
+      # forgotten here. A failure stops the deploy: `|| true` used to hide it
+      # and start the new code on a half-migrated database.
+      #
+      # The app is stopped first so no table is rebuilt under live requests
+      # (phase 10 rebuilds `users`). The restart step below starts it again;
+      # if a migration fails the app stays down and the deploy goes red.
+      # Needs: <user> ALL=(root) NOPASSWD: /bin/systemctl stop attendance
       run: |
         set -e
         cd "$HOME/${APP_DIR}"
-        for m in migrate_phase1.py migrate_phase2.py migrate_phase3.py migrate_phase4.py migrate_phase5.py migrate_phase6.py migrate_phase7.py migrate_phase8.py; do
-          [ -f "$m" ] && ./venv/bin/python "$m" || true
+        if systemctl is-enabled --quiet attendance 2>/dev/null; then
+          sudo -n systemctl stop attendance             || echo "::warning::could not stop attendance (sudoers); migrating with the app running"
+        fi
+        for m in $(ls migrate_phase*.py | sort -V); do
+          echo "--- $m"
+          ./venv/bin/python "$m"
         done
 
     - name: Restart the application

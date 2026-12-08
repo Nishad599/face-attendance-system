@@ -44,7 +44,7 @@ if systemctl list-unit-files attendance.service >/dev/null 2>&1 && \
     # Failing loudly is the safe outcome — the app keeps running under systemd.
     echo -e "${RED}❌ attendance.service is enabled but could not be restarted.${NC}"
     echo -e "${YELLOW}   The deploy user needs passwordless sudo for this one command:${NC}"
-    echo -e "${YELLOW}     echo '$(whoami) ALL=(root) NOPASSWD: /bin/systemctl restart attendance' \\${NC}"
+    echo -e "${YELLOW}     echo '$(whoami) ALL=(root) NOPASSWD: /bin/systemctl restart attendance, /bin/systemctl stop attendance' \\${NC}"
     echo -e "${YELLOW}       | sudo tee /etc/sudoers.d/attendance && sudo chmod 440 /etc/sudoers.d/attendance${NC}"
     echo -e "${YELLOW}   See deploy/DEPLOYMENT.md. The old code is still running.${NC}"
     exit 1

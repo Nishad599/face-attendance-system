@@ -99,13 +99,13 @@ if [[ "$STATUS" == "RUNNING" ]] || [[ "$STATUS" == "RUNNING_NO_PID" ]]; then
         echo -e "   ${GREEN}✅ Port $PORT is active${NC}"
         echo -e "   ${BLUE}URLs:${NC}"
         echo -e "      • External: ${GREEN}http://$HOST_IP:$PORT${NC}"
-        echo -e "      • Local:    ${GREEN}http://localhost:$PORT${NC}"
+        echo -e "      • Local:    ${GREEN}https://localhost:$PORT${NC}"
         
         # Test if the server responds
         if command -v curl &> /dev/null; then
             echo ""
             echo -e "${CYAN}🔗 Testing server response:${NC}"
-            RESPONSE=$(curl -s -o /dev/null -w "%{http_code}" -m 2 http://localhost:$PORT 2>/dev/null)
+            RESPONSE=$(curl -sk -o /dev/null -w "%{http_code}" -m 5 https://localhost:$PORT/api/system/status 2>/dev/null)
             if [ "$RESPONSE" == "200" ] || [ "$RESPONSE" == "302" ]; then
                 echo -e "   ${GREEN}✅ Server is responding (HTTP $RESPONSE)${NC}"
             elif [ "$RESPONSE" == "000" ]; then

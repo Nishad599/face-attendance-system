@@ -13,23 +13,26 @@ Description=Face Recognition Attendance System
 Documentation=https://github.com/Nishad599/face-attendance-system
 After=network-online.target
 Wants=network-online.target
+# Start limits belong in [Unit]; in [Service] systemd ignores them, so a
+# broken build restart-looped forever. 5 failures inside 120s: give up.
+StartLimitIntervalSec=120
+StartLimitBurst=5
 
 [Service]
 Type=simple
 User=__USER__
 Group=__USER__
 WorkingDirectory=__APPDIR__
+# Several code paths still call a naive datetime.now(); on a UTC server those
+# dates and times were 5h30 behind the institute's.
+Environment=TZ=Asia/Kolkata
 
 # python -u keeps output unbuffered so journalctl shows logs as they happen.
 ExecStart=__APPDIR__/venv/bin/python -u main_with_face_recognition.py
 
-# Restart on any unclean exit, including OOM kills. StartLimit* stops a
-# genuinely broken build from restart-looping forever: 5 failures inside
-# 120s and systemd gives up instead of hammering the CPU.
+# Restart on any unclean exit, including OOM kills (see StartLimit* above).
 Restart=always
 RestartSec=5
-StartLimitIntervalSec=120
-StartLimitBurst=5
 
 # Logs go to the journal (journalctl -u attendance), which rotates on its own.
 StandardOutput=journal
