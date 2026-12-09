@@ -36,6 +36,7 @@ from analytics_manager import AnalyticsManager
 from anti_spoofing import anti_spoof_checker
 import timetable
 import working_days
+import records
 import tenancy
 
 
@@ -5682,6 +5683,21 @@ async def bulk_mark_attendance_api(data: dict = Body(...),
 
         assert_course_allowed(session, course_id)
 
+        try:
+            day = date.fromisoformat(the_date)
+        except ValueError:
+            return {"success": False, "message": "date must be YYYY-MM-DD"}
+        today = records.today_ist()
+        if day > today:
+            raise HTTPException(status_code=400, detail="Cannot mark attendance for a future date")
+        if records.is_locked(attendance_system.conn.cursor(), course_id, day, today):
+            if session.get("user_type") == "teacher":
+                raise HTTPException(status_code=409,
+                                    detail="This day is locked. Send a correction request.")
+            if not (data.get("reason") or "").strip():
+                raise HTTPException(status_code=400,
+                                    detail="A reason is required to change a locked day")
+
         # A teacher must not be able to mark a Sunday or a holiday present.
         # Clearing records ('absent') stays allowed — that is how you undo a
         # mistake, including one made before this rule existed.
@@ -5709,62 +5725,16 @@ async def bulk_mark_attendance_api(data: dict = Body(...),
         if not target_ids:
             return {"success": False, "message": "No matching students in this batch"}
 
-        now_time = datetime.now(timezone).strftime("%H:%M:%S")
-        affected = 0
-
-        for sid in target_ids:
-            if status == "present":
-                # Skip if already marked for this date (+ session if given)
-                if session_type:
-                    exists = cur.execute(
-                        "SELECT 1 FROM attendance WHERE student_id = ? AND date = ? AND session_type = ?",
-                        (sid, the_date, session_type),
-                    ).fetchone()
-                else:
-                    exists = cur.execute(
-                        "SELECT 1 FROM attendance WHERE student_id = ? AND date = ?",
-                        (sid, the_date),
-                    ).fetchone()
-                if exists:
-                    continue
-                subject_id = timetable.subject_for_slot(
-                    attendance_system.conn, course_id, the_date, session_type)
-                cur.execute(
-                    "INSERT INTO attendance (student_id, date, time_in, status, is_manual, "
-                    "manual_reason, session_type, course_id, subject_id) "
-                    "VALUES (?, ?, ?, 'present', 1, ?, ?, ?, ?)",
-                    (sid, the_date, now_time, reason, session_type, course_id, subject_id),
-                )
-                affected += 1
-            else:  # absent -> remove present records
-                if session_type:
-                    cur.execute(
-                        "DELETE FROM attendance WHERE student_id = ? AND date = ? AND session_type = ?",
-                        (sid, the_date, session_type),
-                    )
-                    affected += cur.rowcount
-                    # The kiosk's "already marked" check reads slot_attendance;
-                    # leaving its row would block the student from scanning again.
-                    cur.execute(
-                        "DELETE FROM slot_attendance WHERE student_id = ? AND date = ? AND slot_id = ?",
-                        (sid, the_date, session_type),
-                    )
-                else:
-                    cur.execute(
-                        "DELETE FROM attendance WHERE student_id = ? AND date = ?",
-                        (sid, the_date),
-                    )
-                    affected += cur.rowcount
-                    cur.execute(
-                        "DELETE FROM slot_attendance WHERE student_id = ? AND date = ?",
-                        (sid, the_date),
-                    )
+        changed = records.apply_marks(
+            cur, course_id, the_date, session_type, target_ids, status, reason)
+        affected = len(changed)
 
         attendance_system.conn.commit()
         scope = f"session '{session_type}'" if session_type else "the whole day"
         verb = "marked present" if status == "present" else "cleared"
         audit(session, "bulk_mark", target=f"{len(target_ids)} student(s)",
-              details=f"date={the_date} status={status} session={session_type or 'whole day'} affected={affected}",
+              details=(f"date={the_date} status={status} session={session_type or 'whole day'} "
+                       f"affected={affected} students={target_ids}"),
               course_id=course_id)
         return {
             "success": True,
@@ -5909,15 +5879,16 @@ async def act_on_grievances(data: dict = Body(...),
         processed = 0
         marked = 0
         blocked = []        # requests naming a Sunday/holiday, left pending
+        sent = 0            # locked days, forwarded to the admin as corrections
 
         for gid in ids:
             row = cur.execute(
-                "SELECT student_id, course_id, date, session_type, status FROM grievances WHERE id = ?",
+                "SELECT student_id, course_id, date, session_type, status, reason FROM grievances WHERE id = ?",
                 (gid,),
             ).fetchone()
             if not row or row[4] != "pending":
                 continue
-            student_db_id, course_id, the_date, session_type, _ = row
+            student_db_id, course_id, the_date, session_type, _, greason = row
             if allowed is not None and course_id not in allowed:
                 continue  # not this teacher's batch
 
@@ -5930,6 +5901,17 @@ async def act_on_grievances(data: dict = Body(...),
                     attendance_system.conn, course_id, the_date)
                 if not ok_day:
                     blocked.append({"id": gid, "reason": why})
+                    continue
+                if records.is_locked(cur, course_id, date.fromisoformat(the_date),
+                                     records.today_ist()):
+                    # Locked day: the admin decides. The grievance stays pending
+                    # until that correction is resolved.
+                    cid = records.create_correction(
+                        cur, course_id, the_date, session_type, [student_db_id],
+                        "present", greason or "Grievance approved", reviewer, gid)
+                    cur.execute("UPDATE grievances SET review_note = ? WHERE id = ?",
+                                (f"Sent to admin as correction #{cid}", gid))
+                    sent += 1
                     continue
                 if session_type:
                     exists = cur.execute(
@@ -5967,6 +5949,8 @@ async def act_on_grievances(data: dict = Body(...),
         msg = f"{new_status.title()} {processed} request(s)"
         if action == "approve":
             msg += f" — {marked} student(s) marked present"
+        if sent:
+            msg += f". {sent} on a locked day went to the admin as a correction request"
         if blocked:
             msg += (f". {len(blocked)} skipped: "
                     + "; ".join(b["reason"] for b in blocked[:3])

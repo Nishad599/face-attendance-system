@@ -97,4 +97,7 @@ class TestBulkMarkStillGuards:
 
     def test_writes_the_primary_attendance_table(self):
         body = handler("/api/attendance/bulk-mark")
-        assert re.search(r"INTO attendance\b", body)
+        # The INSERT lives in records.apply_marks, which bulk-mark calls.
+        assert "records.apply_marks" in body
+        with open(os.path.join(ROOT, "records.py"), encoding="utf-8") as f:
+            assert re.search(r"INTO attendance\b", f.read())
