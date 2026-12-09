@@ -26,6 +26,7 @@ import io
 from camera_manager import camera_manager
 from asian_face_model import asian_face_recognizer
 import secrets
+import threading
 import hashlib
 import re
 from attendance_manager import create_slot_manager_instance
@@ -259,8 +260,21 @@ SESSION_TIMEOUT_HOURS = 24
 # feel, and remember it is the floor for marking somebody present.
 FACE_MATCH_THRESHOLD = float(os.getenv("FACE_MATCH_THRESHOLD", "0.60") or 0.60)
 
-# Dedicated connection for session storage (persistent across restarts).
-_session_conn = get_connection(dict_rows=True)
+# Session storage (persistent across restarts). One connection per thread:
+# FastAPI checks sessions from several worker threads at once, and a single
+# shared sqlite connection fails under that ("bad parameter or other API misuse").
+class _PerThreadConnection:
+    def __init__(self):
+        self._local = threading.local()
+
+    def __getattr__(self, name):
+        conn = getattr(self._local, "conn", None)
+        if conn is None:
+            conn = self._local.conn = get_connection(dict_rows=True)
+        return getattr(conn, name)
+
+
+_session_conn = _PerThreadConnection()
 _session_conn.execute(
     """CREATE TABLE IF NOT EXISTS sessions (
             token TEXT PRIMARY KEY,

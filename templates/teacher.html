@@ -372,6 +372,27 @@
         }
         function currentBatch() { return parseInt(document.getElementById('batchSelect').value) || null; }
 
+        async function init() {
+            document.getElementById('markDate').value = new Date().toISOString().slice(0, 10);
+            const res = await fetch('/api/courses');
+            const data = await res.json();
+            batches = (data.courses || []).filter(c => c.is_active);
+            const sel = document.getElementById('batchSelect');
+            if (!batches.length) { sel.innerHTML = '<option value="">No batches assigned</option>'; document.getElementById('rosterRows').innerHTML = '<tr><td colspan="5" class="muted">No batches assigned. Ask an admin.</td></tr>'; return; }
+            sel.innerHTML = batches.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join('');
+            loadRoster();
+        }
+
+        function onBatchChange() {
+            loadRoster();
+            // Reload whichever other tab is open; the approval queues live on /approvals now.
+            const open = t => document.getElementById('tab-' + t).style.display !== 'none';
+            if (open('holidays')) loadHolidays();
+            if (open('students')) loadPending();
+            if (open('analytics')) loadAnalytics();
+            if (open('modules')) loadModules();
+        }
+
         function switchTab(tab) {
             document.querySelectorAll('.app-tab').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
             // Face, profile, grievance and leave queues moved to /approvals.
