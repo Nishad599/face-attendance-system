@@ -7451,6 +7451,94 @@ async def export_batch_attendance(course_id: int, start: Optional[str] = None, e
         return {"success": False, "message": str(e)}
 
 
+def _export_response(content, media, filename):
+    return Response(content=content, media_type=media,
+                    headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+def _fmt_or_400(fmt):
+    if fmt not in ("pdf", "xlsx"):
+        raise HTTPException(status_code=400, detail="format must be pdf or xlsx")
+    return fmt
+
+
+def _date_or_400(v, default):
+    if not v:
+        return default
+    try:
+        return datetime.strptime(v, "%Y-%m-%d").date()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Dates must be YYYY-MM-DD")
+
+
+_XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+@app.get("/api/reports/register/{course_id}")
+async def report_register(course_id: int, month: str, format: str = "pdf",
+                          session: Dict[str, Any] = Depends(require_teacher_or_admin)):
+    import records_export as rx
+    assert_course_allowed(session, course_id)
+    _fmt_or_400(format)
+    try:
+        y, m = month.split("-")
+        data_month = (int(y), int(m))
+        date(data_month[0], data_month[1], 1)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="month must be YYYY-MM")
+    data = rx.monthly_register(attendance_system.conn.cursor(), course_id, *data_month)
+    name = f"register_{course_id}_{month}.{format}"
+    if format == "pdf":
+        return _export_response(rx.register_pdf(data), "application/pdf", name)
+    return _export_response(rx.register_xlsx(data), _XLSX, name)
+
+
+@app.get("/api/reports/defaulters/{course_id}")
+async def report_defaulters(course_id: int, start: Optional[str] = None, end: Optional[str] = None,
+                            format: str = "pdf",
+                            session: Dict[str, Any] = Depends(require_teacher_or_admin)):
+    import records_export as rx
+    assert_course_allowed(session, course_id)
+    _fmt_or_400(format)
+    cur = attendance_system.conn.cursor()
+    row = cur.execute("SELECT start_date FROM courses WHERE id = ?", (course_id,)).fetchone()
+    start_d = _date_or_400(start, rx._d(row[0], date(2025, 1, 1)) if row else date(2025, 1, 1))
+    end_d = _date_or_400(end, records.today_ist())
+    data = rx.defaulter_list(cur, course_id, start_d, end_d)
+    name = f"defaulters_{course_id}_{start_d}_{end_d}.{format}"
+    if format == "pdf":
+        return _export_response(rx.defaulters_pdf(data), "application/pdf", name)
+    return _export_response(rx.defaulters_xlsx(data), _XLSX, name)
+
+
+def _certificate_response(student_id, start, end):
+    import records_export as rx
+    cur = attendance_system.conn.cursor()
+    row = cur.execute("SELECT course_id, joining_date FROM students WHERE id = ?",
+                      (student_id,)).fetchone()
+    if not row or row[0] is None:
+        raise HTTPException(status_code=404, detail="Student not found")
+    c = cur.execute("SELECT start_date FROM courses WHERE id = ?", (row[0],)).fetchone()
+    start_d = _date_or_400(start, rx._d(c[0], date(2025, 1, 1)))
+    end_d = _date_or_400(end, records.today_ist())
+    data = rx.certificate(cur, student_id, start_d, end_d)
+    return _export_response(rx.certificate_pdf(data), "application/pdf",
+                            f"certificate_{data['roll_no']}.pdf")
+
+
+@app.get("/api/reports/certificate/{student_id}")
+async def report_certificate(student_id: int, start: Optional[str] = None, end: Optional[str] = None,
+                             session: Dict[str, Any] = Depends(require_teacher_or_admin)):
+    assert_student_allowed(session, student_id)
+    return _certificate_response(student_id, start, end)
+
+
+@app.get("/api/student/certificate")
+async def student_certificate(start: Optional[str] = None, end: Optional[str] = None,
+                              session: Dict[str, Any] = Depends(require_student)):
+    return _certificate_response(session["user_info"]["id"], start, end)
+
+
 @app.get("/api/admin/institute-report")
 async def institute_report_api(month: Optional[str] = None,
                                threshold: float = 75.0,

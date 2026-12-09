@@ -158,6 +158,10 @@
                     <div class="app-form-group" style="margin:0;"><label class="app-form-label">Export from</label><input type="date" id="expStart" class="app-form-input"></div>
                     <div class="app-form-group" style="margin:0;"><label class="app-form-label">to</label><input type="date" id="expEnd" class="app-form-input"></div>
                     <button class="app-btn app-btn-success" onclick="exportAttendance()"><i class="fa-solid fa-file-csv"></i> Export CSV</button>
+                    <button class="app-btn app-btn-subtle" onclick="downloadRegister('pdf')">Register PDF</button>
+                    <button class="app-btn app-btn-subtle" onclick="downloadRegister('xlsx')">Register Excel</button>
+                    <button class="app-btn app-btn-subtle" onclick="downloadDefaulters('pdf')">Defaulters PDF</button>
+                    <button class="app-btn app-btn-subtle" onclick="downloadDefaulters('xlsx')">Defaulters Excel</button>
                 </div>
                 <span class="muted" style="font-size:.85rem;">Downloads a daily present/absent register + per-student % for this batch.</span>
             </div>
@@ -414,6 +418,21 @@
             if (s) qs.push('start=' + s);
             if (e) qs.push('end=' + e);
             window.location.href = `/api/teacher/batch/${cid}/export` + (qs.length ? '?' + qs.join('&') : '');
+        }
+
+        // Register is for the month of the "to" date (else this month); defaulters use from/to.
+        function downloadRegister(fmt) {
+            const cid = currentBatch(); if (!cid) { toast('Pick a batch first', 'error'); return; }
+            const e = document.getElementById('expEnd').value || new Date().toISOString().slice(0, 10);
+            window.location.href = `/api/reports/register/${cid}?month=${e.slice(0, 7)}&format=${fmt}`;
+        }
+        function downloadDefaulters(fmt) {
+            const cid = currentBatch(); if (!cid) { toast('Pick a batch first', 'error'); return; }
+            const qs = ['format=' + fmt];
+            const s = document.getElementById('expStart').value, e = document.getElementById('expEnd').value;
+            if (s) qs.push('start=' + s);
+            if (e) qs.push('end=' + e);
+            window.location.href = `/api/reports/defaulters/${cid}?` + qs.join('&');
         }
 
         async function loadAnalytics() {
