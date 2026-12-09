@@ -1,3 +1,7 @@
+// Chart instances, kept so a reload can destroy the old chart first.
+let trendChart = null, distributionChart = null, dayOfWeekChart = null, slotChart = null, sparklineChart = null;
+let allStudentsData = [];  // at-risk table rows, kept for sorting
+
 /* Insights — the analytics surface.
  *
  * These functions were the Overview tab of the reports page. Analytics lived

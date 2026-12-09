@@ -169,7 +169,11 @@ class TestTheHandlerTakesEitherShape:
         src = open(os.path.join(ROOT, "main_with_face_recognition.py"),
                    encoding="utf-8").read()
         assert "class DetectionImage" in src
-        assert "image_data: Optional[DetectionImage] = None" in src
+        # Not as a body parameter on the slots handler: FastAPI validated raw
+        # JPEGs against it and 500'd. frame_bytes_from() parses the JSON form
+        # itself; tests/test_frame_upload.py posts both shapes end to end.
+        assert "image_data: Optional[DetectionImage] = None" not in src
+        assert "await request.json()" in src
 
 
 class TestTheLoopIsChainedNotTimed:
