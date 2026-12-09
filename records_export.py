@@ -5,6 +5,7 @@ Every figure comes from reports._student_figures, so it equals what the student 
 from calendar import monthrange
 from datetime import date, datetime
 from io import BytesIO
+from xml.sax.saxutils import escape
 
 import reports
 import records
@@ -124,8 +125,8 @@ def _head(*lines):
     from reportlab.lib.styles import getSampleStyleSheet
     from reportlab.platypus import Paragraph, Spacer
     ss = getSampleStyleSheet()
-    out = [Paragraph(lines[0], ss["Title"])]
-    out += [Paragraph(x, ss["Normal"]) for x in lines[1:]]
+    out = [Paragraph(escape(str(lines[0])), ss["Title"])]
+    out += [Paragraph(escape(str(x)), ss["Normal"]) for x in lines[1:]]
     return out + [Spacer(1, 10)]
 
 
@@ -183,8 +184,8 @@ def certificate_pdf(d):
     from reportlab.platypus import Paragraph, Spacer
     n = getSampleStyleSheet()["Normal"]
     n.fontSize, n.leading = 12, 18
-    text = (f"This is to certify that <b>{d['name']}</b> (Roll No. {d['roll_no']}) of batch "
-            f"<b>{d['batch']}</b> attended {_fmt(d['slots_attended'])} of {d['slots_expected']} "
+    text = (f"This is to certify that <b>{escape(str(d['name']))}</b> (Roll No. {escape(str(d['roll_no']))}) of batch "
+            f"<b>{escape(str(d['batch']))}</b> attended {_fmt(d['slots_attended'])} of {d['slots_expected']} "
             f"sessions over {d['working_days']} working days between {d['start']} and {d['end']}, "
             f"an attendance of <b>{d['rate']}%</b>.")
     return _pdf(_head(d["institute"], d["address"], "Attendance Certificate")

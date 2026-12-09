@@ -243,6 +243,13 @@
                             <option value="90">Last 3 months</option>
                         </select>
                     </div>
+                    <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+                        <input type="month" id="regMonth" class="app-form-input" style="max-width:160px;">
+                        <button class="app-btn app-btn-subtle app-btn-sm" onclick="dlReport('register','pdf')">Register PDF</button>
+                        <button class="app-btn app-btn-subtle app-btn-sm" onclick="dlReport('register','xlsx')">Register Excel</button>
+                        <button class="app-btn app-btn-subtle app-btn-sm" onclick="dlReport('defaulters','pdf')">Defaulters PDF</button>
+                        <button class="app-btn app-btn-subtle app-btn-sm" onclick="dlReport('defaulters','xlsx')">Defaulters Excel</button>
+                    </div>
                     <div id="loadingIndicator" style="display: none; color: var(--color-primary);">
                         <i class="fa-solid fa-circle-notch fa-spin"></i> Updating...
                     </div>
@@ -324,6 +331,14 @@
             </div>
     </div>
 
+    <script>
+        function dlReport(kind, fmt) {
+            const cid = document.getElementById('analyticsBatch').value;
+            if (!cid) { alert('Pick a batch first'); return; }
+            const m = document.getElementById('regMonth').value || new Date().toISOString().slice(0, 7);
+            window.location.href = '/api/reports/' + kind + '/' + cid + '?format=' + fmt + (kind === 'register' ? '&month=' + m : '');
+        }
+    </script>
     <script src="/static/js/insights.js"></script>
 </body>
 

@@ -45,26 +45,26 @@ def w(db, two_institutes):
         db.execute("INSERT INTO session_configs (course_id, session_type, start_time, end_time, "
                    "is_active) VALUES (1, ?, '10:00:00', '11:00:00', 1)", (st,))
     db.execute("UPDATE institutes SET address = '1 Main Road', min_attendance_pct = 60 WHERE id = 1")
-    # a Monday-Saturday day this month, in the past, that is not the seeded holiday
-    d = today.replace(day=1)
-    days = []
-    while len(days) < 4 and d < today:
-        if d.weekday() != 6 and d.isoformat() != two_institutes["clash_date"]:
+    # last month, so every cell below exists whatever today is: 4 non-Sundays + a holiday
+    db.execute("UPDATE students SET joining_date = '2020-01-01'")
+    last = today.replace(day=1) - timedelta(days=1)
+    d, days = last.replace(day=1), []
+    while len(days) < 5:
+        if d.weekday() != 6:
             days.append(d)
         d += timedelta(days=1)
-    full, part, gone, leave = (days + [None] * 4)[:4]
+    full, part, gone, leave, hol = days
     ins = ("INSERT INTO attendance (student_id, date, session_type, status, course_id) "
            "VALUES (?, ?, ?, 'present', 1)")
-    if full:
-        db.execute(ins, (sid, full.isoformat(), None))
-    if part:
-        db.execute(ins, (sid, part.isoformat(), "morning_1"))
-    if leave:
-        db.execute("INSERT INTO leave_requests (student_id, start_date, end_date, status, reason) "
-                   "VALUES (?, ?, ?, 'approved', 'x')", (sid, leave.isoformat(), leave.isoformat()))
+    db.execute(ins, (sid, full.isoformat(), None))
+    db.execute(ins, (sid, part.isoformat(), "morning_1"))
+    db.execute("INSERT INTO leave_requests (student_id, start_date, end_date, status, reason) "
+               "VALUES (?, ?, ?, 'approved', 'x')", (sid, leave.isoformat(), leave.isoformat()))
+    db.execute("INSERT INTO holidays (date, name, type, course_id, institute_id) "
+               "VALUES (?, 'H', 'institute', NULL, 1)", (hol.isoformat(),))
     db.commit()
     yield {"db": db, "sid": sid, "sp": sp, "today": today, "full": full, "part": part,
-           "gone": gone, "leave": leave, "clash": two_institutes["clash_date"],
+           "gone": gone, "leave": leave, "hol": hol, "last": last,
            "t1": session_for("teacher", 1, user_id=1), "t2": session_for("teacher", 2, user_id=2),
            "admin": session_for("admin", 1, user_id=900), "loop": asyncio.new_event_loop()}
     _app.attendance_system.conn = orig
@@ -98,21 +98,14 @@ def month(w):
 
 
 def test_register_cells(w):
-    data = rx.monthly_register(w["db"].cursor(), 1, *month(w))
+    data = rx.monthly_register(w["db"].cursor(), 1, w["last"].year, w["last"].month)
     row = next(r for r in data["rows"] if r["roll_no"] == "NG001")
     assert data["institute"] == "Northgate Institute" and data["batch"] == "NG-BATCH"
-    if w["full"]:
-        assert row["cells"][w["full"]] == "P"
-    if w["part"]:
-        assert row["cells"][w["part"]] == "1/4"
-    if w["leave"]:
-        assert row["cells"][w["leave"]] == "L"
-    from datetime import date
-    clash = date.fromisoformat(w["clash"])
-    if clash in row["cells"] and clash.month == w["today"].month:
-        assert row["cells"][clash] == "H"
-    absent = [d for d, c in row["cells"].items() if c == "A"]
-    assert all(row["cells"][d] != "P" for d in absent)
+    assert row["cells"][w["full"]] == "P"
+    assert row["cells"][w["part"]] == "1/4"
+    assert row["cells"][w["gone"]] == "A"
+    assert row["cells"][w["leave"]] == "L"
+    assert row["cells"][w["hol"]] == "H"
     assert next(r for r in data["rows"] if r["roll_no"] == "NG002")["slots_attended"] == 0
 
 
@@ -190,3 +183,14 @@ def test_bad_month_or_format_400(w):
     assert code(w, _app.report_register(1, "nope", "pdf", w["t1"])) == 400
     assert code(w, _app.report_register(1, "2026-01", "doc", w["t1"])) == 400
     assert code(w, _app.report_defaulters(1, "bad", None, "pdf", w["t1"])) == 400
+
+
+def test_pdfs_survive_markup_characters(w):
+    w["db"].execute("UPDATE students SET name = 'Tom <b & Co' WHERE id = ?", (w["sid"],))
+    w["db"].execute("UPDATE courses SET name = 'A<i>&B' WHERE id = 1")
+    w["db"].execute("UPDATE institutes SET name = 'N<g & S', address = '<1> Main & Rd' WHERE id = 1")
+    w["db"].commit()
+    cur, start = w["db"].cursor(), w["today"] - timedelta(days=20)
+    assert rx.certificate_pdf(rx.certificate(cur, w["sid"], start, w["today"])).startswith(b"%PDF")
+    assert rx.register_pdf(rx.monthly_register(cur, 1, *month(w))).startswith(b"%PDF")
+    assert rx.defaulters_pdf(rx.defaulter_list(cur, 1, start, w["today"])).startswith(b"%PDF")
