@@ -732,11 +732,19 @@
             const whoTxt = selectedOnly ? `${student_ids.length} selected student(s)` : 'ALL students';
             if (!confirm(`Mark ${whoTxt} ${status.toUpperCase()} on ${date} for ${scopeTxt}?`)) return;
 
-            const res = await fetch('/api/attendance/bulk-mark', {
+            const post = (extra) => fetch('/api/attendance/bulk-mark', {
                 method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ course_id: cid, date, status, session_type, student_ids })
+                body: JSON.stringify({ course_id: cid, date, status, session_type, student_ids, ...extra })
             });
-            const data = await res.json();
+            let res = await post({});
+            let data = await res.json();
+            if (res.status === 400 && data.detail === 'A reason is required to change a locked day') {
+                // Admin on a locked day: allowed with a reason, which is audited.
+                const why = prompt('This day is locked. Reason for the change:');
+                if (!why || !why.trim()) return;
+                res = await post({ reason: why.trim() });
+                data = await res.json();
+            }
             if (res.status === 409) {
                 // The day is locked: a teacher can only ask an admin to change it.
                 const why = prompt('This day is locked. Request a correction — reason for the change:');

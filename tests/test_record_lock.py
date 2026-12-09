@@ -180,10 +180,26 @@ class TestFixRound1:
                        "VALUES (?, 1, ?, 'there', 'pending')", (sid, d))
         db.commit()
         ids = [r[0] for r in db.execute("SELECT id FROM grievances ORDER BY id")]
+        # a teacher: an admin marks a locked day directly instead of filing a correction
+        db.execute("INSERT INTO users (username, name, password_hash, role, is_active, "
+                   "institute_id) VALUES ('g_teacher','t','x','teacher',1,1)")
+        tid = db.execute("SELECT id FROM users WHERE username='g_teacher'").fetchone()[0]
+        db.execute("INSERT INTO teacher_batches (user_id, course_id) VALUES (?, 1)", (tid,))
         loop.run_until_complete(_app.act_on_grievances(
-            {"ids": ids, "action": "approve"}, session_for("admin", 1)))
+            {"ids": ids, "action": "approve"}, session_for("teacher", 1, user_id=tid)))
         details = db.execute(
             "SELECT details FROM audit_log WHERE action = 'grievance_action'").fetchone()[0]
         cid = db.execute("SELECT id FROM correction_requests").fetchone()[0]
         assert f"students=[{sid}]" in details
         assert f"'correction': {cid}" in details
+
+
+def test_teacher_page_prompts_admin_for_locked_day_reason():
+    """An admin's bulk-mark on a locked day gets 400 'reason required'; the page
+    must ask for one and resend, or the admin has no way to edit the day."""
+    detail = "A reason is required to change a locked day"
+    assert detail in open(os.path.join(ROOT, "main_with_face_recognition.py"), encoding="utf-8").read()
+    src = open(os.path.join(ROOT, "templates", "teacher.html"), encoding="utf-8").read()
+    fn = src[src.index("async function bulkMark"):src.index("// ---------- Holidays")]
+    assert detail in fn
+    assert re.search(r"reason:\s*why\.trim\(\)", fn.split(detail, 1)[1].split("/api/corrections")[0])

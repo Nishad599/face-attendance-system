@@ -5910,8 +5910,11 @@ async def act_on_grievances(data: dict = Body(...),
                 if not ok_day:
                     blocked.append({"id": gid, "reason": why})
                     continue
-                if records.is_locked(cur, course_id, date.fromisoformat(the_date),
-                                     records.today_ist()):
+                locked = records.is_locked(cur, course_id, date.fromisoformat(str(the_date)[:10]),
+                                           records.today_ist())
+                # Admins may edit a locked day directly (audited below); only a
+                # teacher needs an admin's decision, via a correction.
+                if locked and session.get("user_type") == "teacher":
                     # Locked day: the admin decides. The grievance stays pending
                     # until that correction is resolved.
                     cid = records.create_correction(
@@ -5941,7 +5944,8 @@ async def act_on_grievances(data: dict = Body(...),
                         "VALUES (?, ?, ?, 'present', 1, ?, ?, ?, ?)",
                         (student_db_id, the_date,
                          datetime.now(timezone).strftime("%H:%M:%S"),
-                         "Grievance approved", session_type, course_id, subject_id),
+                         (greason or "Grievance approved") if locked else "Grievance approved",
+                         session_type, course_id, subject_id),
                     )
                     marked += 1
                     marked_ids.append(student_db_id)

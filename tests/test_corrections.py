@@ -177,3 +177,15 @@ def test_approved_grievance_correction_marks_grievance_resolved(w, db, action, s
     assert db.execute("SELECT status, review_note FROM grievances WHERE id=?",
                       (gid,)).fetchone() == (status, "n")
     assert rows(db, w["old"]) == (1 if action == "approve" else 0)
+
+
+@pytest.mark.parametrize("who", ["admin", "super"])
+def test_admin_approving_locked_grievance_marks_directly(w, db, who):
+    gid = _grievance(w, db)
+    run(w, _app.act_on_grievances({"ids": [gid], "action": "approve"}, w[who]))
+    assert db.execute("SELECT COUNT(*) FROM correction_requests").fetchone()[0] == 0
+    assert db.execute("SELECT status FROM grievances WHERE id=?", (gid,)).fetchone()[0] == "approved"
+    assert db.execute("SELECT manual_reason FROM attendance WHERE date=?",
+                      (w["old"],)).fetchone()[0] == "I was there"
+    d = db.execute("SELECT details FROM audit_log WHERE action='grievance_action'").fetchone()[0]
+    assert f"students=[{w['sid']}]" in d
