@@ -286,6 +286,16 @@ student actually arrived — and deletes the rest, after backing up the database
 
 ---
 
+### Phase 14 (records)
+
+`migrate_phase14.py` adds `institutes.lock_days` (default 7), `institutes.min_attendance_pct` (default 75), `leave_requests.leave_type` / `certificate_no` / `recorded_by` and the `correction_requests` table. The deploy workflow runs every `migrate_phase*.py` automatically; to run it by hand: `./venv/bin/python migrate_phase14.py`.
+
+New pinned dependencies in `requirements.txt`: `reportlab==4.5.1` (PDF), `openpyxl==3.1.5` (Excel, pulls in `et_xmlfile`). Deploys install them via the usual `pip install -r requirements.txt`.
+
+Percentages are now slot-based, so figures can drop after this deploy and more students may fall below the minimum. Lock days and the minimum are set per institute on the `/settings` page.
+
+---
+
 ## Quick reference
 
 | Task | Command |

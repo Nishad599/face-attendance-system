@@ -145,6 +145,15 @@ Tabs: Mark Attendance · Analytics · Face Requests · Detail Requests · Grieva
 - Class trend, heatmap, day-of-week, at-risk, per-student sparklines
 - Monthly student / teacher / institute reports ([reports.py](reports.py))
 - CSV export: per student, per batch, bulk, institute
+- Monthly register, defaulter list (below the minimum) as PDF or Excel, and an attendance certificate as PDF — teacher batch view, admin Insights (batch) and People (certificate) pages, student portal (own certificate)
+
+### Records
+- **Locked days:** a day locks after `lock_days` (default 7). Teachers editing a locked day raise a correction request that an admin approves (nobody approves their own); admins must give a reason. Disputes on locked days become corrections. Future dates are refused
+- **Medical leave:** teachers record it (optional certificate number); those days leave the working-day count. The teacher or an institute admin can cancel it
+- **Settings** (`/settings`): each institute admin sets lock days (0–90) and the minimum attendance % (1–100, default 75)
+
+### What changed in percentages
+Percentages are now slot-based everywhere — student page, teacher/admin analytics, exports and emails: attended slots / expected slots, excluding Sundays, holidays and approved leave. Old whole-day / `morning` rows count as a full day. Students who miss individual slots will see lower figures than before, so more may fall below the minimum.
 
 ### Platform
 - PWA: installable, service worker, offline notice. **API responses are never cached** — a stale attendance figure is worse than none
@@ -355,6 +364,7 @@ A representative selection:
 | **Teacher batch** | `GET /api/teacher/batch/{id}/students` · `…/analytics` · `…/subject-analytics` · `…/export` |
 | **Subjects & timetable** | `GET/POST /api/courses/{id}/subjects` · `PUT/DELETE /api/subjects/{id}` · `GET/PUT /api/courses/{id}/timetable` · `GET /api/courses/{id}/schedule` · `POST /api/courses/{id}/events` |
 | **Live & analytics** | `GET /api/attendance/live-count` · `/api/attendance/today` · `/api/dashboard/stats` · `/api/analytics/heatmap` · `/api/analytics/at-risk` · `/api/analytics/day-of-week` · `/api/analytics/student/{id}/sparkline` |
+| **Records** | `GET /api/reports/register/{course_id}` · `/api/reports/defaulters/{course_id}` · `/api/reports/certificate/{student_id}` · `/api/student/certificate` (`format=pdf\|xlsx` on register and defaulters; certificate is PDF) |
 | **Export** | `GET /api/attendance/bulk-export` · `/api/attendance/export/{id}` · `/api/admin/institute-report` · `/api/admin/institute-export` |
 | **Slots & holidays** | `GET/PUT /api/admin/session-config` · `GET /api/admin/current-slots` · `POST /api/admin/reload-slot-config` · `GET/POST/DELETE /api/holidays` |
 | **Admin ops** | `GET /api/admin/email-status` · `/api/admin/audit-log` · `/api/admin/consent-status` · `POST /api/admin/email-test` · `/api/admin/clear_all_data` |
