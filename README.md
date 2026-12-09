@@ -74,6 +74,11 @@ Sessions are **database-backed** (`sessions` table), so a restart or a deploy no
 > running one command. Make one with `python create_superadmin.py`; it prompts
 > for the password rather than taking it as an argument. The owner signs in at
 > `/login` like anyone else and lands on `/superadmin`.
+>
+> An institute admin who has forgotten their password: on the server, run
+> `python reset_admin_password.py --list` to see the admins, then
+> `python reset_admin_password.py --username <name>`. It prompts for the new
+> password and also lifts any sign-in lockout.
 
 | **admin** | username + password | Everything **inside their own institute**: batches, teachers, students, slot config, reports, audit log |
 | **teacher** | username + password | The **Teacher Portal**, scoped to assigned batches only (`teacher_batches`) |
