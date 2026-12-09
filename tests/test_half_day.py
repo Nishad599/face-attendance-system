@@ -30,54 +30,6 @@ def same_month_pair(work_days):
     raise AssertionError("fixture has no month with two working days")
 
 
-class TestDayCredit:
-    """The pure scoring rule, independent of any database."""
-
-    def test_disabled_always_credits_a_full_day(self):
-        assert reports.day_credit(["morning_1"], half_day=False) == 1.0
-        assert reports.day_credit(["afternoon_2"], half_day=False) == 1.0
-
-    def test_morning_only_is_half(self):
-        assert reports.day_credit(["morning_1"]) == 0.5
-
-    def test_afternoon_only_is_half(self):
-        assert reports.day_credit(["afternoon_1"]) == 0.5
-
-    def test_both_halves_make_a_whole(self):
-        assert reports.day_credit(["morning_1", "afternoon_2"]) == 1.0
-
-    def test_two_morning_slots_are_still_one_half(self):
-        """Both morning slots are the same half of the day — attending both
-        must not credit a full day."""
-        assert reports.day_credit(["morning_1", "morning_2"]) == 0.5
-
-    def test_all_four_slots_cap_at_one(self):
-        assert reports.day_credit(
-            ["morning_1", "morning_2", "afternoon_1", "afternoon_2"]) == 1.0
-
-    def test_null_session_type_is_a_whole_day(self):
-        """A whole-day manual or bulk mark writes NULL. The student chose
-        nothing here — the system did — so it must not cost them half a day."""
-        assert reports.day_credit([None]) == 1.0
-        assert reports.day_credit([""]) == 1.0
-
-    def test_legacy_plain_morning_value_is_half(self):
-        """Old rows default to the bare string 'morning'."""
-        assert reports.day_credit(["morning"]) == 0.5
-
-    def test_unrecognised_value_credits_a_full_day(self):
-        """Fail open: an unexpected session_type must never penalise."""
-        assert reports.day_credit(["evening_1"]) == 1.0
-        assert reports.day_credit(["something-odd"]) == 1.0
-
-    def test_case_and_whitespace_tolerant(self):
-        assert reports.day_credit(["  MORNING_1 "]) == 0.5
-        assert reports.day_credit(["Afternoon_2"]) == 0.5
-
-    def test_empty_list(self):
-        assert reports.day_credit([]) == 1.0
-
-
 class TestSlotRuleReplacesHalfDay:
     """Half-day no longer changes the rate: every report uses slots (4 by default)."""
 

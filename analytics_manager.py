@@ -201,65 +201,50 @@ class AnalyticsManager:
         conn.close()
         return {"success": True, "days": result}
 
-    def get_at_risk_students(self, threshold=75, course_id=None, scope=None):
+    def get_at_risk_students(self, threshold=None, course_id=None, scope=None):
+        """Students below `threshold` (default: their institute's minimum) on the
+        shared slot-based figure, over the last 30 days."""
+        from reports import _student_figures, slots_per_day, min_attendance_pct
         conn = get_connection(self.db_path)
         cur = conn.cursor()
         today = datetime.now(self.tz).date()
         start_date = today - timedelta(days=30)
         students = self._students(cur, course_id, scope)
-        sids = [s[0] for s in students]
-        holidays = self._holiday_dates(cur, course_id)
-        present_map = self._present_dates(cur, sids, start_date)
 
         at_risk = []
-        hol_cache = {}
+        hol_cache, slot_cache = {}, {}
         for s_id, name, roll, join_date, s_course in students:
-            try:
-                s_join = datetime.strptime(str(join_date)[:10], '%Y-%m-%d').date() if join_date else start_date
-            except (ValueError, TypeError):
-                s_join = start_date
-            calc_start = max(s_join, start_date)
-            holidays, s_leave = self._excused(cur, hol_cache, s_id, s_course, calc_start, today)
-            holidays = holidays | s_leave   # the streak below skips leave days too
-            working_days = 0
-            t = calc_start
-            while t <= today:
-                if t.weekday() != 6 and t not in holidays:
-                    working_days += 1
-                t += timedelta(days=1)
-            pres = present_map.get(s_id, set())
-            attended = len([d for d in pres if calc_start <= d <= today and d not in s_leave])
-            pct = round(attended / working_days * 100, 1) if working_days > 0 else 0
-
-            if pct < threshold:
+            if s_course not in hol_cache:
+                hol_cache[s_course] = self._holiday_dates(cur, s_course)
+                slot_cache[s_course] = slots_per_day(cur, s_course)
+            fig = _student_figures(cur, s_id, start_date, today, hol_cache[s_course],
+                                   join_date, slot_cache[s_course])
+            limit = threshold if threshold is not None else min_attendance_pct(cur, s_course)
+            if fig["rate"] < limit:
                 streak = 0
-                check = today
-                while check >= calc_start:
-                    if check.weekday() != 6 and check not in holidays:
-                        if check in pres:
-                            break
-                        streak += 1
-                    check -= timedelta(days=1)
-                at_risk.append({"name": name, "student_id": roll, "pct": pct, "streak": streak})
+                for d in reversed(fig["working"]):
+                    if fig["per_day"][d]:
+                        break
+                    streak += 1
+                at_risk.append({"name": name, "student_id": roll,
+                                "pct": fig["rate"], "streak": streak})
 
         at_risk.sort(key=lambda x: x['pct'])
         conn.close()
         return {"success": True, "at_risk": at_risk, "count": len(at_risk)}
 
     def get_student_sparkline(self, student_id, days=14, course_id=None):
+        """Slots attended per working day, from the shared figures."""
+        from reports import _student_figures, slots_per_day
         conn = get_connection(self.db_path)
         cur = conn.cursor()
         today = datetime.now(self.tz).date()
-        start_date = today - timedelta(days=days)
-        present_map = self._present_dates(cur, [student_id], start_date)
-        pres = present_map.get(student_id, set())
-
-        sparkline = []
-        curr = start_date
-        while curr <= today:
-            if curr.weekday() != 6:
-                sparkline.append({"date": curr.strftime('%Y-%m-%d'),
-                                  "slots": 1 if curr in pres else 0})
-            curr += timedelta(days=1)
+        row = cur.execute("SELECT course_id, joining_date FROM students WHERE id = ?",
+                          (student_id,)).fetchone() or (course_id, None)
+        fig = _student_figures(cur, student_id, today - timedelta(days=days), today,
+                               self._holiday_dates(cur, row[0]), row[1],
+                               slots_per_day(cur, row[0]))
         conn.close()
-        return {"success": True, "sparkline": sparkline}
+        return {"success": True,
+                "sparkline": [{"date": d.strftime('%Y-%m-%d'), "slots": n}
+                              for d, n in fig["per_day"].items()]}

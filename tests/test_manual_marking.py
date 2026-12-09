@@ -66,7 +66,7 @@ class TestOneMarkingPath:
 
     def test_whole_day_maps_to_no_session_type(self):
         """The old API used 'full_day' and expanded it into four slot rows. One
-        row with no session_type is what reports.day_credit() already counts as
+        row with no session_type is what reports._slot_credits() counts as
         a full day."""
         body = handler("/api/attendance/manual/session")
         assert "full_day" in body

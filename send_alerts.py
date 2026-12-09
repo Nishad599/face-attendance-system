@@ -129,8 +129,9 @@ def looks_like_email(value):
 
 def main():
     ap = argparse.ArgumentParser(description="Send weekly low-attendance alerts")
-    ap.add_argument("--threshold", type=float, default=75.0,
-                    help="warn students below this percentage (default 75)")
+    ap.add_argument("--threshold", type=float, default=None,
+                    help="warn students below this percentage "
+                         "(default: each institute's minimum, else 75)")
     ap.add_argument("--batch", type=int, help="only this course/batch id")
     ap.add_argument("--dry-run", action="store_true", help="print instead of sending")
     ap.add_argument("--force", action="store_true",
@@ -141,7 +142,7 @@ def main():
     args = ap.parse_args()
 
     period = iso_period()
-    print(f"=== Low-attendance alerts, week {period} (threshold {args.threshold}%) ===")
+    print(f"=== Low-attendance alerts, week {period} (threshold {args.threshold if args.threshold is not None else "institute minimum"}) ===")
 
     if not mailer.is_configured() and not args.dry_run:
         print("[ERROR] SMTP is not configured. Set SMTP_USER and SMTP_PASSWORD in .env")
@@ -151,8 +152,12 @@ def main():
 
     for cid, cname in active_batches(args.batch):
         print(f"\n--- {cname} (id={cid}) ---")
+        conn = get_connection()
+        threshold = (args.threshold if args.threshold is not None
+                     else reports.min_attendance_pct(conn.cursor(), cid))
+        conn.close()
         for sid, sname, semail in batch_students(cid):
-            rep = reports.student_cumulative_report(sid, args.threshold)
+            rep = reports.student_cumulative_report(sid, threshold)
             if not rep:
                 skipped += 1
                 continue
@@ -163,7 +168,7 @@ def main():
                 skipped += 1
                 continue
 
-            if rep["rate"] >= args.threshold:
+            if rep["rate"] >= threshold:
                 ok_students += 1
                 continue
 
@@ -206,7 +211,8 @@ def main():
             print("  [skip] no admin account has a valid email address")
         for addr, scope in recipients:
             # Each admin gets their own institute only, never the platform's.
-            rep = reports.institute_report(today.year, today.month, args.threshold,
+            rep = reports.institute_report(today.year, today.month,
+                                           args.threshold if args.threshold is not None else 75.0,
                                            course_ids=scope)
             if args.dry_run:
                 print(f"  [dry] {addr}: {rep['batch_count']} batches, "

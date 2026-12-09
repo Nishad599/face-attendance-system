@@ -85,37 +85,6 @@ def _present_dates(cur, student_db_id, start, end):
     return out
 
 
-def day_credit(session_types, half_day=True):
-    """How much of a day a student is credited with, from the session_type
-    values recorded for them on that date.
-
-    With half-day off, any attendance on a date is a full day (the original
-    behaviour). With it on, the morning slots are worth half the day and the
-    afternoon slots the other half — so arriving after lunch, or leaving at
-    lunch, scores 0.5 instead of a full day.
-
-    Anything unrecognised (including a NULL session_type, which is what a
-    whole-day manual or bulk mark writes) credits the full day. Never
-    penalise a student for a marking style the system itself chose.
-    """
-    if not half_day:
-        return 1.0
-    halves = set()
-    for st in session_types:
-        s = str(st).strip().lower() if st else ""
-        if not s:
-            return 1.0
-        if s.startswith("morning"):
-            halves.add("morning")
-        elif s.startswith("afternoon"):
-            halves.add("afternoon")
-        else:
-            return 1.0
-    if not halves:
-        return 1.0
-    return min(1.0, 0.5 * len(halves))
-
-
 def slots_per_day(cur, course_id):
     """Attendance slots in a day for this batch: its own active session_configs,
     else the institute default rows (course_id NULL), else 4."""

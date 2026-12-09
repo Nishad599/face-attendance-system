@@ -770,6 +770,29 @@ async def frame_bytes_from(request: Request, model: "DetectionImage" = None) -> 
         raw = raw.split(",", 1)[1]
     return base64.b64decode(raw) if raw else b""
 
+def _student_figures_to_date(cursor, student_id, end_date):
+    """reports._student_figures for one student, course start -> end_date.
+
+    The period the weekly alert and cumulative report use, so every page
+    shows the same percentage as they do.
+    """
+    import reports as _r
+    row = cursor.execute(
+        "SELECT s.course_id, s.joining_date, c.start_date FROM students s "
+        "LEFT JOIN courses c ON c.id = s.course_id WHERE s.id = ?", (student_id,)
+    ).fetchone() or (None, None, None)
+    try:
+        start = datetime.strptime(str(row[2])[:10], "%Y-%m-%d").date()
+    except (ValueError, TypeError):
+        start = date(2025, 1, 1)
+    holidays = _r._holiday_dates(cursor, row[0])
+    slots = _r.slots_per_day(cursor, row[0])
+    fig = _r._student_figures(cursor, student_id, start, end_date, holidays, row[1], slots)
+    fig["holidays"] = len(holidays)
+    fig["slots_per_day"] = slots
+    return fig
+
+
 class AttendanceSystem:
     def __init__(self):
         self.known_face_encodings = []
@@ -1527,115 +1550,26 @@ class AttendanceSystem:
             return False, f"Failed to create course: {str(e)}"
 
     def get_student_slot_attendance_data(self, student_id: int):
-        """Get comprehensive slot-based attendance data for a specific student"""
-        from datetime import date, timedelta, datetime
+        """Per-day slot detail for one student; the percentage is the shared
+        slot-based figure (reports._student_figures)."""
         cursor = self.conn.cursor()
-
-        print(f"DEBUG: get_student_slot_attendance_data() - slot-based version")
-        print(f"[DEBUG] Getting attendance for student_id: {student_id}")
-
-        # Get student joining date
-        cursor.execute("SELECT joining_date FROM students WHERE id = ?", (student_id,))
-        joining_row = cursor.fetchone()
-        
-        if joining_row and joining_row[0]:
-            try:
-                start_date = datetime.strptime(joining_row[0], '%Y-%m-%d').date()
-            except:
-                start_date = date(2025, 1, 1)  # Start of year if parsing fails
-        else:
-            start_date = date(2025, 1, 1)  
-
         timezone = pytz.timezone('Asia/Kolkata')
-        end_date = datetime.now(timezone).date()  # Ensure end_date is in the correct timezone
-        print(f"[DEBUG] Date range: {start_date} to {end_date}")
+        fig = _student_figures_to_date(cursor, student_id, datetime.now(timezone).date())
+        slots = fig["slots_per_day"]
 
-        # Get slot attendance records (the working data)
-        cursor.execute("""
-            SELECT date, slot_id, time_marked
-            FROM slot_attendance 
-            WHERE student_id = ?
-            ORDER BY date, slot_id
-        """, (student_id,))
-        slot_records = cursor.fetchall()
-        print(f"[DEBUG] Found {len(slot_records)} slot records")
-
-        # Get holidays
-        cursor.execute("SELECT date, name, type FROM holidays ORDER BY date")
-        holidays = cursor.fetchall()
-        holiday_dates = []
-        for h in holidays:
-            try:
-                holiday_dates.append(datetime.strptime(h[0], '%Y-%m-%d').date())
-            except:
-                continue
-
-        # Process slot data
-        attendance_dict = {}
         slot_summary = {}
-        
-        for record in slot_records:
-            date_str, slot_id, time_marked = record
-            
-            if date_str not in slot_summary:
-                slot_summary[date_str] = {}
-            
-            slot_summary[date_str][slot_id] = time_marked
+        for date_str, slot_id, time_marked in cursor.execute(
+                "SELECT date, slot_id, time_marked FROM slot_attendance "
+                "WHERE student_id = ? ORDER BY date, slot_id", (student_id,)).fetchall():
+            slot_summary.setdefault(date_str, {})[slot_id] = time_marked
 
-        # Calculate attendance for each day
-        full_days = 0
-        partial_days = 0
-        total_working_days = 0
-        
-        current_date = start_date
-        while current_date <= end_date:
-            date_str = current_date.strftime('%Y-%m-%d')
-            
-            # Skip only Sunday (weekday() == 6) and holidays
-            if current_date.weekday() == 6 or current_date in holiday_dates:
-                current_date += timedelta(days=1)
-                continue
-                    
-            total_working_days += 1
-            
-            if date_str in slot_summary:
-                sessions = slot_summary[date_str]
-                slot_count = len([s for s in sessions.keys() if s.startswith('morning') or s.startswith('afternoon')])
-                
-                if slot_count == 4:
-                    attendance_dict[date_str] = 'present'  # Full day
-                    full_days += 1
-                elif slot_count > 0:
-                    attendance_dict[date_str] = 'partial'  # Partial day
-                    partial_days += 1
-                else:
-                    attendance_dict[date_str] = 'absent'
-            else:
-                attendance_dict[date_str] = 'absent'
-                
-            current_date += timedelta(days=1)
-
-        absent_days = total_working_days - full_days - partial_days
-        
-        # Calculate percentage based on total slots attended
-        total_slots_attended = sum(
-            len([s for s in slot_summary.get(d, {}).keys() if s.startswith('morning') or s.startswith('afternoon')]) 
-            for d in attendance_dict.keys()
-        )
-        expected_slots = total_working_days * 4
-        attendance_percentage = (total_slots_attended / expected_slots * 100) if expected_slots > 0 else 0
-
-        print(f"[DEBUG] Stats - Full days: {full_days}, Partial days: {partial_days}, Absent: {absent_days}, Total working: {total_working_days}, Percentage: {attendance_percentage:.1f}%")
-
-        # Add session details to attendance_dict for calendar display
         attendance_with_sessions = {}
-        for date_str, status in attendance_dict.items():
-            sess = slot_summary.get(date_str, {})
-            slot_count = len([s for s in sess.keys() if s.startswith('morning') or s.startswith('afternoon')])
-            
-            attendance_with_sessions[date_str] = {
-                'status': status,
-                'count': slot_count,
+        for d, n in fig["per_day"].items():
+            ds = d.strftime('%Y-%m-%d')
+            sess = slot_summary.get(ds, {})
+            attendance_with_sessions[ds] = {
+                'status': 'present' if n >= slots else ('partial' if n else 'absent'),
+                'count': n,
                 'm1': sess.get('morning_1'),
                 'm2': sess.get('morning_2'),
                 'a1': sess.get('afternoon_1'),
@@ -1646,12 +1580,12 @@ class AttendanceSystem:
             'success': True,
             'attendance': attendance_with_sessions,
             'stats': {
-                'full_days': full_days,
-                'half_days': partial_days,  # Kept as half_days to not break frontend var name blindly
-                'absent_days': absent_days,
-                'holidays': len(holiday_dates),
-                'percentage': round(attendance_percentage, 1),
-                'total_working_days': total_working_days
+                'full_days': sum(1 for n in fig["per_day"].values() if n >= slots),
+                'half_days': len(fig["partial_days"]),  # name kept for the frontend
+                'absent_days': len(fig["absent_days"]),
+                'holidays': fig["holidays"],
+                'percentage': fig["rate"],
+                'total_working_days': len(fig["working"])
             }
         }
 
@@ -1754,133 +1688,41 @@ class AttendanceSystem:
         return {'success': True, 'holidays': holidays}
         
     def get_student_attendance_data(self, student_id: int):
-        """Get comprehensive session-based attendance data for a specific student"""
-        from datetime import date, timedelta, datetime
+        """Per-day attendance for one student; the percentage is the shared
+        slot-based figure (reports._student_figures)."""
         cursor = self.conn.cursor()
+        fig = _student_figures_to_date(cursor, student_id, date.today())
+        slots = fig["slots_per_day"]
 
-        print(f"🚨 DEBUG: get_student_attendance_data() - session-based version")
-        print(f"[DEBUG] Getting attendance for student_id: {student_id}")
+        # first mark time per date, for the calendar tooltip
+        times = {}
+        for d_, t_ in cursor.execute(
+                "SELECT date, time_in FROM attendance WHERE student_id = ? "
+                "ORDER BY time_in", (student_id,)).fetchall():
+            times.setdefault(str(d_)[:10], t_)
 
-        # Get student joining date
-        cursor.execute("SELECT joining_date FROM students WHERE id = ?", (student_id,))
-        joining_row = cursor.fetchone()
-        
-        if joining_row and joining_row[0]:
-            try:
-                start_date = datetime.strptime(joining_row[0], '%Y-%m-%d').date() + timedelta(days=1)
-            except:
-                start_date = date.today()
-        else:
-            start_date = date.today()
-
-        # FIX: Define end_date properly
-        end_date = date.today()  # Only process up to today, not future dates
-        print(f"[DEBUG] Date range: {start_date} to {end_date}")
-
-        # Get attendance records from the primary `attendance` table
-        cursor.execute("""
-            SELECT date, session_type, time_in
-            FROM attendance
-            WHERE student_id = ?
-            ORDER BY date
-        """, (student_id,))
-        session_records = cursor.fetchall()
-        print(f"[DEBUG] Found {len(session_records)} attendance records")
-
-        # Get holidays
-        cursor.execute("SELECT date, name, type FROM holidays ORDER BY date")
-        holidays = cursor.fetchall()
-        holiday_dates = []
-        for h in holidays:
-            try:
-                holiday_dates.append(datetime.strptime(h[0], '%Y-%m-%d').date())
-            except:
-                continue
-
-        # Process attendance into morning/afternoon buckets per date
-        attendance_dict = {}
-        session_summary = {}
-
-        for record in session_records:
-            date_str, session_type, arrival_time = str(record[0])[:10], record[1], record[2]
-            if date_str not in session_summary:
-                session_summary[date_str] = {}
-            st = (session_type or "").lower()
-            if "morning" in st:
-                session_summary[date_str]["morning"] = arrival_time
-            elif "afternoon" in st:
-                session_summary[date_str]["afternoon"] = arrival_time
-            else:
-                # whole-day / face mark counts for both halves
-                session_summary[date_str].setdefault("morning", arrival_time)
-                session_summary[date_str].setdefault("afternoon", arrival_time)
-
-        # Calculate attendance for each day
-        full_days = 0
-        half_days = 0
-        total_working_days = 0
-        
-        current_date = start_date
-        while current_date <= end_date:
-            date_str = current_date.strftime('%Y-%m-%d')
-            
-            # Skip only Sunday (weekday() == 6) and holidays - Saturday is a working day
-            if current_date.weekday() == 6 or current_date in holiday_dates:
-                current_date += timedelta(days=1)
-                continue
-                
-            total_working_days += 1
-            
-            if date_str in session_summary:
-                sessions = session_summary[date_str]
-                has_morning = 'morning' in sessions
-                has_afternoon = 'afternoon' in sessions
-                
-                if has_morning and has_afternoon:
-                    attendance_dict[date_str] = 'present'  # Full day
-                    full_days += 1
-                elif has_morning or has_afternoon:
-                    attendance_dict[date_str] = 'partial'  # Half day
-                    half_days += 1
-                else:
-                    attendance_dict[date_str] = 'absent'
-            else:
-                attendance_dict[date_str] = 'absent'
-                
-            current_date += timedelta(days=1)
-
-        absent_days = total_working_days - full_days - half_days
-        
-        # Calculate percentage (full days + half days * 0.5)
-        effective_present_days = full_days + (half_days * 0.5)
-        attendance_percentage = (effective_present_days / total_working_days * 100) if total_working_days > 0 else 0
-
-        print(f"[DEBUG] Stats - Full days: {full_days}, Half days: {half_days}, Absent: {absent_days}, Total working: {total_working_days}, Percentage: {attendance_percentage:.1f}%")
-
-        # Add session details to attendance_dict for calendar display
         attendance_with_sessions = {}
-        for date_str, status in attendance_dict.items():
-            attendance_with_sessions[date_str] = {
-                'status': status,
-                'morning': session_summary.get(date_str, {}).get('morning'),
-                'afternoon': session_summary.get(date_str, {}).get('afternoon')
+        for d, n in fig["per_day"].items():
+            ds = d.strftime('%Y-%m-%d')
+            attendance_with_sessions[ds] = {
+                'status': 'present' if n >= slots else ('partial' if n else 'absent'),
+                'morning': times.get(ds) if n else None,
+                'afternoon': times.get(ds) if n else None,
             }
 
+        full_days = sum(1 for n in fig["per_day"].values() if n >= slots)
         return {
             'success': True,
             'attendance': attendance_with_sessions,
             'stats': {
                 'full_days': full_days,
-                'half_days': half_days,
-                'absent_days': absent_days,
-                'holidays': len(holiday_dates),
-                'percentage': round(attendance_percentage, 1),
-                'total_working_days': total_working_days
+                'half_days': len(fig["partial_days"]),
+                'absent_days': len(fig["absent_days"]),
+                'holidays': fig["holidays"],
+                'percentage': fig["rate"],
+                'total_working_days': len(fig["working"])
             }
         }
-
-   
-
 
     def delete_holiday(self, holiday_id: int):
         """Delete a holiday"""
@@ -4450,6 +4292,11 @@ async def student_calendar(year: Optional[int] = None, month: Optional[int] = No
         except Exception:
             half_day = False
 
+        import reports as _reports
+        slots = _reports.slots_per_day(cur, course_id)
+        per_day = _reports._student_figures(
+            cur, sid, first, min(last, today), set(holidays), joining, slots)["per_day"]
+
         days, present_count, absent_count = [], 0.0, 0
         leave_count = 0
         d = first
@@ -4471,14 +4318,13 @@ async def student_calendar(year: Optional[int] = None, month: Optional[int] = No
                 info["note"] = "Approved leave"
                 leave_count += 1
             elif d in marks:
-                import reports as _reports
-                credit = _reports.day_credit(marks[d]["sessions"], half_day)
+                credit = per_day.get(d, slots) / slots
                 info["status"] = "half_day" if credit < 1 else "present"
                 info["credit"] = credit
                 info["time_in"] = marks[d]["time_in"]
                 info["sessions"] = marks[d]["sessions"]
                 if credit < 1:
-                    info["note"] = "Half day"
+                    info["note"] = "Partial day"
                 elif marks[d]["is_late"]:
                     info["note"] = "Late"
                 elif marks[d]["is_manual"]:
@@ -5731,7 +5577,7 @@ async def mark_manual_session_attendance_api(data: dict = Body(...), session: Di
 
         # The old API used 'full_day' for a whole-day mark and expanded it into
         # four slot rows. A whole-day mark is one row with no session_type —
-        # which is also what reports.day_credit() already treats as a full day.
+        # which is also what reports._slot_credits() treats as a full day.
         slot = data.get("session_type") or None
         if slot in ("full_day", "whole_day", "all"):
             slot = None
@@ -6946,30 +6792,26 @@ async def act_on_leaves(data: dict = Body(...),
 
 
 @app.get("/api/teacher/batch/{course_id}/analytics")
-async def teacher_batch_analytics(course_id: int, at_risk_threshold: float = 75.0,
+async def teacher_batch_analytics(course_id: int, at_risk_threshold: Optional[float] = None,
                                   session: Dict[str, Any] = Depends(require_teacher_or_admin)):
     """Batch analytics: per-student %, at-risk, attendance trend, day-of-week."""
     from datetime import date as _date, timedelta as _td
     try:
         assert_course_allowed(session, course_id)
+        import reports as _reports
         cur = attendance_system.conn.cursor()
+        if at_risk_threshold is None:
+            at_risk_threshold = _reports.min_attendance_pct(cur, course_id)
 
         crow = cur.execute("SELECT start_date FROM courses WHERE id = ?", (course_id,)).fetchone()
         students = cur.execute(
-            "SELECT id, student_id, name FROM students "
+            "SELECT id, student_id, name, joining_date FROM students "
             "WHERE course_id = ? AND status IN ('active','pending_registration') ORDER BY name",
             (course_id,),
         ).fetchall()
 
-        # Holidays affecting this batch
-        holiday_dates = set()
-        for r in cur.execute(
-            "SELECT date FROM holidays WHERE course_id IS NULL OR course_id = ?", (course_id,)
-        ).fetchall():
-            try:
-                holiday_dates.add(datetime.strptime(str(r[0])[:10], "%Y-%m-%d").date())
-            except (ValueError, TypeError):
-                continue
+        holiday_dates = _reports._holiday_dates(cur, course_id)
+        slots = _reports.slots_per_day(cur, course_id)
 
         today = _date.today()
         # window start = batch start date, capped to 120 days back to keep it light
@@ -7018,11 +6860,11 @@ async def teacher_batch_analytics(course_id: int, at_risk_threshold: float = 75.
         per_student, at_risk = [], []
         rate_sum = 0.0
         for s in students:
-            pres = len(present_by_student.get(s[0], set()))
-            rate = round(pres / working_days * 100, 1) if working_days else 0.0
+            fig = _reports._student_figures(cur, s[0], start, today, holiday_dates, s[3], slots)
+            rate = fig["rate"]
             rate_sum += rate
-            entry = {"student_id": s[1], "name": s[2], "present_days": pres,
-                     "working_days": working_days, "rate": rate}
+            entry = {"student_id": s[1], "name": s[2], "present_days": fig["present_days"],
+                     "working_days": len(fig["working"]), "rate": rate}
             per_student.append(entry)
             if rate < at_risk_threshold:
                 at_risk.append(entry)
@@ -7381,12 +7223,9 @@ async def export_batch_attendance(course_id: int, start: Optional[str] = None, e
             (course_id,),
         ).fetchall()
 
-        holidays = set()
-        for r in cur.execute("SELECT date FROM holidays WHERE course_id IS NULL OR course_id = ?", (course_id,)):
-            try:
-                holidays.add(datetime.strptime(str(r[0])[:10], "%Y-%m-%d").date())
-            except (ValueError, TypeError):
-                continue
+        import reports as _reports
+        holidays = _reports._holiday_dates(cur, course_id)
+        slots = _reports.slots_per_day(cur, course_id)
 
         # working dates (Mon–Sat, excl holidays)
         work_dates = []
@@ -7413,12 +7252,12 @@ async def export_batch_attendance(course_id: int, start: Optional[str] = None, e
         w = csv.writer(out)
         w.writerow(["Roll No", "Name"] + [d.strftime("%d-%b") for d in work_dates]
                    + ["Present", "Working Days", "Rate %"])
-        wd = len(work_dates)
         for sid, roll, name in students:
             pres = present.get(sid, set())
+            joining = cur.execute("SELECT joining_date FROM students WHERE id = ?", (sid,)).fetchone()[0]
+            fig = _reports._student_figures(cur, sid, start_d, end_d, holidays, joining, slots)
             row = [roll, name] + ["P" if d in pres else "A" for d in work_dates]
-            pcount = sum(1 for d in work_dates if d in pres)
-            row += [pcount, wd, round(pcount / wd * 100, 1) if wd else 0]
+            row += [fig["present_days"], len(fig["working"]), fig["rate"]]
             w.writerow(row)
 
         filename = f"attendance_{batch_name.replace(' ', '_')}_{start_d}_{end_d}.csv"
@@ -7536,7 +7375,7 @@ async def bulk_export_attendance(
 
         scope, scope_params = visible_student_filter(session, "course_id")
         cursor.execute(
-            'SELECT id, name, student_id, email FROM students '
+            'SELECT id, name, student_id, email, course_id, joining_date FROM students '
             'WHERE status = "active"' + scope + ' ORDER BY name',
             tuple(scope_params))
         students = cursor.fetchall()
@@ -7550,10 +7389,15 @@ async def bulk_export_attendance(
         day_params = list(student_ids)
 
         # Get holidays if not including them
-        holiday_dates = []
-        if not include_holidays:
-            cursor.execute('SELECT date FROM holidays')
-            holiday_dates = [datetime.strptime(row[0], '%Y-%m-%d').date() for row in cursor.fetchall()]
+        # Scoped per batch (and so per institute): the unscoped query let another
+        # institute's holidays reduce this one's working days.
+        import reports as _reports
+        batch_holidays = {} if include_holidays else {
+            c: _reports._holiday_dates(cursor, c) for c in {s_[4] for s_ in students}}
+        # shortcut: daily/session rows use the union of the visible batches' holidays,
+        # a batch-only holiday shows as a day off for the whole export; per-student
+        # figures below stay exact.
+        holiday_dates = set().union(*batch_holidays.values())
         
         output = io.StringIO()
         writer = csv.writer(output)
@@ -7622,52 +7466,32 @@ async def bulk_export_attendance(
         elif format == 'student_summary':  # FIXED: was 'student'
             writer.writerow(['Student Name', 'Student ID', 'Email', 'Full Days', 'Half Days', 'Absent Days', 'Total Sessions', 'Attendance %'])
             
-            # One grouped query for every student in the range, instead of two
-            # per student. A 200-student six-month export ran 400 queries and
-            # recomputed the identical working-day count 200 times.
-            per_student = {}
+            # Same figures as every report: slots attended / slots expected.
+            sessions = {}
             if student_ids:
-                for sid, d, morn, aft in cursor.execute(
-                    "SELECT student_id, date,"
-                    " SUM(CASE WHEN (session_type LIKE 'morning%' OR session_type IS NULL) THEN 1 ELSE 0 END),"
-                    " SUM(CASE WHEN (session_type LIKE 'afternoon%' OR session_type IS NULL) THEN 1 ELSE 0 END)"
-                    " FROM attendance WHERE date BETWEEN ? AND ?" + day_scope +
-                    " GROUP BY student_id, date",
+                for sid, n in cursor.execute(
+                    "SELECT student_id, COUNT(*) FROM attendance WHERE date BETWEEN ? AND ?"
+                    + day_scope + " GROUP BY student_id",
                     tuple([start_date, end_date] + day_params)
                 ).fetchall():
-                    bucket = per_student.setdefault(sid, {"full": 0, "half": 0, "sessions": 0})
-                    bucket["sessions"] += (morn or 0) + (aft or 0)
-                    if (morn or 0) > 0 and (aft or 0) > 0:
-                        bucket["full"] += 1
-                    elif (morn or 0) > 0 or (aft or 0) > 0:
-                        bucket["half"] += 1
+                    sessions[sid] = n
 
-            # The same for everyone in the export, so counted once.
-            total_working_days = 0
-            current_date = start_date_obj
-            while current_date <= end_date_obj:
-                if ((include_weekends or current_date.weekday() != 6)
-                        and current_date not in holiday_dates):
-                    total_working_days += 1
-                current_date += timedelta(days=1)
-
-            for student in students:
-                student_id, name, student_id_str, email = student
-                tally = per_student.get(student_id, {"full": 0, "half": 0, "sessions": 0})
-                full_days = tally["full"]
-                half_days = tally["half"]
-                total_sessions = tally["sessions"]
-
-                absent_days = total_working_days - full_days - half_days
-                effective_present_days = full_days + (half_days * 0.5)
-                percentage = (effective_present_days / total_working_days * 100) if total_working_days > 0 else 0
-                
+            slots_cache = {}
+            for student_id, name, student_id_str, email, course_id, joining in students:
+                if course_id not in slots_cache:
+                    slots_cache[course_id] = _reports.slots_per_day(cursor, course_id)
+                slots = slots_cache[course_id]
+                fig = _reports._student_figures(
+                    cursor, student_id, start_date_obj, end_date_obj,
+                    batch_holidays.get(course_id, set()) if not include_holidays else set(),
+                    joining, slots)
+                full_days = sum(1 for n in fig["per_day"].values() if n >= slots)
                 writer.writerow([
                     name, student_id_str, email,
-                    full_days, half_days, absent_days, total_sessions,
-                    f"{percentage:.1f}%"
+                    full_days, len(fig["partial_days"]), len(fig["absent_days"]),
+                    sessions.get(student_id, 0), f"{fig['rate']:.1f}%"
                 ])
-                
+
         else:  # 'session_detailed' format
             writer.writerow(['Slot-Based Attendance Summary Report'])
             writer.writerow(['Date Range', f"{start_date} to {end_date}"])
@@ -7874,22 +7698,16 @@ async def export_student_attendance(student_id: int, session: Dict[str, Any] = D
         student_name, student_id_str, email = student
         print(f"[DEBUG] Exporting for student: {student_name} (ID: {student_id})")
         
-        # Debug: Check table structure
-        cursor.execute("PRAGMA table_info(slot_attendance)")
-        columns = cursor.fetchall()
-        print(f"[DEBUG] slot_attendance columns: {[col[1] for col in columns]}")
-        
-        # Get slot attendance records
+        # `attendance` is what every report reads; slot_attendance misses
+        # manual and bulk marks.
         cursor.execute('''
-            SELECT date, slot_id, created_at
-            FROM slot_attendance 
+            SELECT date, session_type, time_in, is_manual, manual_reason
+            FROM attendance
             WHERE student_id = ?
-            ORDER BY date DESC, slot_id
+            ORDER BY date DESC, time_in
         ''', (student_id,))
-        
         slot_records = cursor.fetchall()
-        print(f"[DEBUG] Found {len(slot_records)} slot records for export")
-        
+
         # Create CSV content
         output = io.StringIO()
         writer = csv.writer(output)
@@ -7902,30 +7720,20 @@ async def export_student_attendance(student_id: int, session: Dict[str, Any] = D
         
         # Add slot records
         if slot_records:
-            for record in slot_records:
-                date_str, slot_id, created_at = record
-                print(f"[DEBUG] Processing record: {date_str}, {slot_id}, {created_at}")
-                
+            for date_str, slot_id, arrival, is_manual, reason in slot_records:
+                date_str = str(date_str)[:10]
                 try:
-                    date_obj = datetime.strptime(date_str, '%Y-%m-%d').date()
-                    day_name = date_obj.strftime('%A')
-                except:
+                    day_name = datetime.strptime(date_str, '%Y-%m-%d').strftime('%A')
+                except ValueError:
                     day_name = 'Unknown'
-                
-                # Convert slot_id to session_type
-                session_type = slot_id.replace('_', ' ').title()
-                
+
                 writer.writerow([
-                    student_name,
-                    student_id_str,
-                    email,
-                    date_str,
-                    day_name,
-                    session_type,
-                    created_at or '-',
+                    student_name, student_id_str, email, date_str, day_name,
+                    slot_id.replace('_', ' ').title() if slot_id else 'Whole day',
+                    arrival or '-',
                     'Present',
-                    'Face Recognition',
-                    '-'
+                    'Manual' if is_manual else 'Face Recognition',
+                    reason or '-'
                 ])
         else:
             # Add a row indicating no data found
@@ -8055,7 +7863,7 @@ async def get_day_of_week_data(days: int = 60, course_id: Optional[int] = None, 
         return {"success": False, "message": str(e)}
 
 @app.get("/api/analytics/at-risk")
-async def get_at_risk_data(threshold: int = 75, course_id: Optional[int] = None, session: Dict[str, Any] = Depends(require_teacher_or_admin)):
+async def get_at_risk_data(threshold: Optional[float] = None, course_id: Optional[int] = None, session: Dict[str, Any] = Depends(require_teacher_or_admin)):
     """All students below attendance threshold with streak info"""
     scope = _analytics_scope(session, course_id)
     try:

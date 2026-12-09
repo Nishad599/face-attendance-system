@@ -48,14 +48,11 @@ def classify(db, sid, course_id, day, today=None):
     if on_leave:
         return "leave"
 
-    sessions = [r[0] for r in db.execute(
-        "SELECT session_type FROM attendance WHERE student_id = ? AND date = ?",
-        (sid, day.isoformat())).fetchall()]
-    if sessions:
-        hd = db.execute("SELECT half_day_enabled FROM courses WHERE id = ?",
-                        (course_id,)).fetchone()
-        credit = reports.day_credit(sessions, bool(hd and hd[0]))
-        return "half_day" if credit < 1 else "present"
+    slots = reports.slots_per_day(db.cursor(), course_id)
+    credit = reports._student_figures(
+        db.cursor(), sid, day, day, set(), None, slots)["per_day"].get(day, 0)
+    if credit:
+        return "half_day" if credit < slots else "present"
 
     return "absent"
 
@@ -118,13 +115,13 @@ class TestDayClassification:
         db.commit()
         assert classify(db, cal["sid"], 1, cal["day"]) == "half_day"
 
-    def test_morning_only_is_full_present_when_half_day_is_off(self, cal, db):
+    def test_morning_only_is_a_partial_day_even_when_half_day_is_off(self, cal, db):
         db.execute(
             "INSERT INTO attendance (student_id, date, time_in, status, session_type, course_id) "
             "VALUES (?, ?, '09:00:00', 'present', 'morning_1', 1)",
             (cal["sid"], cal["day"].isoformat()))
         db.commit()
-        assert classify(db, cal["sid"], 1, cal["day"]) == "present"
+        assert classify(db, cal["sid"], 1, cal["day"]) == "half_day"
 
     def test_future_days_are_not_absences(self, cal, db):
         future = date.today() + timedelta(days=3)
