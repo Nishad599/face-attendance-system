@@ -59,7 +59,34 @@ def test_leave_day_present_stays_present_and_rate_capped(seeded, db, patched_db)
     db.commit()
     fig = _figs(db, sid, seeded)
     assert fig["rate"] <= 100.0
-    assert day not in fig["working"]
+    assert day in fig["working"] and fig["per_day"][day] == 4   # a present day stays present
+    assert day not in fig["leave_dates"]
+
+
+def _leave(db, sid, day):
+    db.execute("INSERT INTO leave_requests (student_id, start_date, end_date, reason, status) "
+               "VALUES (?, ?, ?, 'x', 'approved')", (sid, day.isoformat(), day.isoformat()))
+    db.commit()
+
+
+def test_leave_over_attended_day_never_lowers_rate(seeded, db, patched_db):
+    sid, day = seeded["ids"]["B"], seeded["work_days"][0]    # B: present on work[0] only
+    before = _figs(db, sid, seeded)
+    assert 0 < before["rate"] < 100
+    _leave(db, sid, day)
+    after = _figs(db, sid, seeded)
+    assert after["rate"] == before["rate"]
+    assert after["slots_attended"] == before["slots_attended"]
+
+
+def test_partial_leave_day_is_excused(seeded, db, patched_db):
+    _configure(db)
+    sid, day = seeded["ids"]["C"], seeded["work_days"][0]
+    _mark(db, sid, day, "morning_1")
+    _leave(db, sid, day)
+    fig = _figs(db, sid, seeded)
+    assert day not in fig["working"] and day in fig["leave_dates"]
+    assert fig["leave_days"] == 1
 
 
 def test_zero_working_days_rate_is_zero(seeded, db, patched_db):
@@ -73,6 +100,18 @@ def test_slots_per_day_falls_back_to_four(seeded, db, patched_db):
     assert reports.slots_per_day(cur, 1) == 4
     _configure(db, 1, SLOTS[:3])
     assert reports.slots_per_day(cur, 1) == 3
+
+
+def test_duplicate_session_config_rows_count_once(seeded, db, patched_db):
+    _configure(db)
+    _configure(db, 1, SLOTS[:1])                  # a duplicate active morning_1 row
+    assert reports.slots_per_day(db.cursor(), 1) == 4
+    sid = seeded["ids"]["A"]                      # whole-day marks every working day
+    cur = db.cursor()
+    fig = reports._student_figures(cur, sid, seeded["start"], date.today(),
+                                   reports._holiday_dates(cur, 1), seeded["start"],
+                                   reports.slots_per_day(cur, 1))
+    assert fig["rate"] == 100.0
 
 
 def test_min_attendance_pct_reads_institute(seeded, db, patched_db):

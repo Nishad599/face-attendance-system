@@ -47,7 +47,7 @@ def monthly_register(cur, course_id, year, month):
     rows = []
     for sid, roll, name, joining in _students(cur, course_id):
         fig = reports._student_figures(cur, sid, first, upto, holidays, joining, slots)
-        leave = reports._approved_leave_dates(cur, sid, fig["start"], upto)
+        leave = fig["leave_dates"]
         cells = {}
         for d in days:
             if d > upto or d < fig["start"]:

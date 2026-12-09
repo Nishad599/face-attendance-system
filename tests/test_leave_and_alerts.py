@@ -111,7 +111,9 @@ class TestApprovedLeave:
             self._approve_leave(db, sid, seeded["start"], today)
 
         rep = reports.teacher_monthly_report(1, today.year, today.month)
-        assert all(r["working_days"] == 0 for r in rep["students"])
+        # attended days are not excused (a present day stays present)
+        assert all(r["working_days"] == 0 or r["rate"] == 100.0 for r in rep["students"])
+        assert any(r["working_days"] == 0 for r in rep["students"])
         assert rep["at_risk"] == [], "nobody with zero working days should be at risk"
         assert rep["at_risk_count"] == 0
 

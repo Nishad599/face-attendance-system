@@ -89,7 +89,9 @@ def slots_per_day(cur, course_id):
     """Attendance slots in a day for this batch: its own active session_configs,
     else the institute default rows (course_id NULL), else 4."""
     for where, args in (("course_id = ?", (course_id,)), ("course_id IS NULL", ())):
-        cur.execute("SELECT COUNT(*) FROM session_configs WHERE is_active = 1 AND "
+        # DISTINCT: a duplicate active row must not raise the day above its real slots
+        cur.execute("SELECT COUNT(DISTINCT LOWER(TRIM(session_type))) FROM session_configs "
+                    "WHERE is_active = 1 AND "
                     + where, args)
         n = cur.fetchone()[0]
         if n:
@@ -185,9 +187,12 @@ def _student_figures(cur, student_db_id, period_start, period_end, holidays,
     """
     start = _effective_start(period_start, joining_date)
     work = _working_days(start, period_end, holidays)
-    leave = _approved_leave_dates(cur, student_db_id, start, period_end)
-    work = [d for d in work if d not in leave]
     credits = _slot_credits(cur, student_db_id, start, period_end, slots)
+    # Leave excuses only days not fully attended: a present day stays present.
+    # A partially attended leave day is excused (dropped from both sides).
+    leave = {d for d in _approved_leave_dates(cur, student_db_id, start, period_end)
+             if credits.get(d, 0) < slots}
+    work = [d for d in work if d not in leave]
 
     per_day = {d: credits.get(d, 0) for d in work}
     attended = sum(per_day.values())
@@ -197,6 +202,7 @@ def _student_figures(cur, student_db_id, period_start, period_end, holidays,
         "end": period_end,
         "working": work,
         "leave_days": len(leave),
+        "leave_dates": leave,
         "slots_attended": attended,
         "slots_expected": expected,
         "per_day": per_day,

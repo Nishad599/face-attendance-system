@@ -4267,24 +4267,6 @@ async def student_calendar(year: Optional[int] = None, month: Optional[int] = No
             except (ValueError, TypeError):
                 join_date = None
 
-        # Approved leave is excused — it must not show as an absence here, or
-        # the calendar contradicts the percentage shown above it.
-        leave_dates = set()
-        try:
-            for ls, le in cur.execute(
-                "SELECT start_date, end_date FROM leave_requests WHERE student_id = ? "
-                "AND status = 'approved' AND start_date <= ? AND end_date >= ?",
-                (sid, last.strftime("%Y-%m-%d"), first.strftime("%Y-%m-%d")),
-            ).fetchall():
-                ld = datetime.strptime(str(ls)[:10], "%Y-%m-%d").date()
-                lend = datetime.strptime(str(le)[:10], "%Y-%m-%d").date()
-                while ld <= lend:
-                    if first <= ld <= last:
-                        leave_dates.add(ld)
-                    ld += timedelta(days=1)
-        except Exception:
-            leave_dates = set()     # pre-migrate_phase5 database
-
         half_day = False
         try:
             hd = cur.execute(
@@ -4296,8 +4278,11 @@ async def student_calendar(year: Optional[int] = None, month: Optional[int] = No
 
         import reports as _reports
         slots = _reports.slots_per_day(cur, course_id)
-        per_day = _reports._student_figures(
-            cur, sid, first, min(last, today), set(holidays), joining, slots)["per_day"]
+        fig = _reports._student_figures(
+            cur, sid, first, min(last, today), set(holidays), joining, slots)
+        # Same excused-leave set as the percentage above the calendar: a fully
+        # attended leave day shows Present, not leave.
+        per_day, leave_dates = fig["per_day"], fig["leave_dates"]
 
         days, present_count, absent_count = [], 0.0, 0
         leave_count = 0

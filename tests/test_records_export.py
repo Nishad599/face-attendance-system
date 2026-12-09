@@ -109,6 +109,27 @@ def test_register_cells(w):
     assert next(r for r in data["rows"] if r["roll_no"] == "NG002")["slots_attended"] == 0
 
 
+def test_register_fully_attended_leave_day_is_p(w):
+    w["db"].execute("INSERT INTO leave_requests (student_id, start_date, end_date, status, reason) "
+                    "VALUES (?, ?, ?, 'approved', 'x')", (w["sid"], w["full"].isoformat(),
+                                                          w["full"].isoformat()))
+    w["db"].commit()
+    data = rx.monthly_register(w["db"].cursor(), 1, w["last"].year, w["last"].month)
+    assert next(r for r in data["rows"] if r["roll_no"] == "NG001")["cells"][w["full"]] == "P"
+
+
+def test_calendar_fully_attended_leave_day_is_present(w):
+    db, sid, full = w["db"], w["sid"], w["full"]
+    db.execute("INSERT INTO leave_requests (student_id, start_date, end_date, status, reason) "
+               "VALUES (?, ?, ?, 'approved', 'x')", (sid, full.isoformat(), full.isoformat()))
+    db.commit()
+    s = session_for("student", 1, user_id=sid)
+    days = run(w, _app.student_calendar(full.year, full.month, s))["days"]
+    by = {x["date"]: x["status"] for x in days}
+    assert by[full.isoformat()] == "present"
+    assert by[w["leave"].isoformat()] == "leave"
+
+
 def test_defaulters_sorted_and_threshold_from_institute(w):
     d = rx.defaulter_list(w["db"].cursor(), 1, records.today_ist() - timedelta(days=20), w["today"])
     assert d["threshold"] == 60.0
