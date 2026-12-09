@@ -2884,6 +2884,8 @@ async def admin_overview(session: Dict[str, Any] = Depends(require_admin_access)
     queues = {
         "leave": count("SELECT COUNT(*) FROM leave_requests WHERE status = 'pending'" + cs, cp),
         "grievances": count("SELECT COUNT(*) FROM grievances WHERE status = 'pending'" + cs, cp),
+        "corrections": count(
+            "SELECT COUNT(*) FROM correction_requests WHERE status = 'pending'" + cs, cp),
         "face_requests": count(
             "SELECT COUNT(*) FROM face_registration_requests WHERE status = 'pending'" + cs, cp),
         "profile_requests": count(
@@ -2895,7 +2897,8 @@ async def admin_overview(session: Dict[str, Any] = Depends(require_admin_access)
             "SELECT COUNT(*) FROM students WHERE face_encoding IS NULL "
             "AND status IN ('active','pending_registration')" + cs, cp),
     }
-    queues["total"] = sum(v for k, v in queues.items())
+    # Decisions only: a student without a face is a to-do, not something to approve.
+    queues["total"] = sum(v for k, v in queues.items() if k != "no_face")
 
     # Leave that starts within two days is the part that cannot wait.
     soon = (date.today() + timedelta(days=2)).strftime("%Y-%m-%d")

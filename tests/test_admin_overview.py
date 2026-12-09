@@ -179,6 +179,21 @@ class TestOverviewEndpoint:
         else in the app says so."""
         assert self._overview(db, 1)["queues"]["no_face"] == 1
 
+    def test_corrections_count_and_total_is_decisions_only(self, db, two_institutes):
+        """Correction requests are waiting on an admin too; students without a
+        face are a to-do, not a decision, so they stay out of the total."""
+        db.execute(
+            "INSERT INTO correction_requests (course_id, date, student_ids, status_to, status, reason, "
+            "requested_by, created_at) VALUES (1, '2026-10-20', '[1]', 'present', 'pending', 'x', 2, "
+            "CURRENT_TIMESTAMP)")
+        db.commit()
+        q = self._overview(db, 1)["queues"]
+        assert q["corrections"] == 1
+        assert q["no_face"] == 1
+        assert q["total"] == (q["leave"] + q["grievances"] + q["corrections"]
+                              + q["face_requests"] + q["profile_requests"])
+        assert self._overview(db, 2)["queues"]["corrections"] == 0
+
     def test_batch_without_a_terminal_pin_is_flagged(self, db, two_institutes):
         db.execute("UPDATE courses SET terminal_pin_hash = NULL WHERE id = 1")
         db.commit()

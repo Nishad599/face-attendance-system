@@ -65,3 +65,15 @@ def test_pages_build_dates_in_india_time():
     for f in ("templates/teacher.html", "templates/insights.html", "templates/dashboard.html"):
         src = (ROOT / f).read_text(encoding="utf-8")
         assert "toISOString().slice(0, 7)" not in src and "toISOString().slice(0, 10)" not in src, f
+
+
+def test_waiting_on_you_rows_open_the_right_place():
+    """The queues moved to /approvals; no-face students are a People filter."""
+    html = (ROOT / "templates/dashboard.html").read_text(encoding="utf-8")
+    block = html[html.index("function renderQueues"):html.index("/* ---------- 3. Today")]
+    for anchor in ("#q-leave", "#q-grievances", "#q-corrections", "#q-face", "#q-profile"):
+        assert "/approvals" + anchor in block, anchor
+    assert "'/teacher'" not in block and "'/register'" not in block
+    assert "/people?face=no" in block
+    people = (ROOT / "templates/people.html").read_text(encoding="utf-8")
+    assert "get('face')" in people, "People must honour ?face=no"

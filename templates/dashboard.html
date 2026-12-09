@@ -641,14 +641,14 @@
 
         function renderQueues(q) {
             const rows = [
-                ['Leave requests', q.leave, '/teacher',
+                ['Leave requests', q.leave, '/approvals#q-leave',
                     q.leave_starting_soon ? q.leave_starting_soon + ' start within 2 days' : ''],
-                ['Attendance disputes', q.grievances, '/teacher', ''],
-                ['Face registrations', q.face_requests, '/teacher', ''],
-                ['Detail changes', q.profile_requests, '/teacher', ''],
-                // Links to /register, not /students: enrolling the face is the
-                // action that clears this row.
-                ['No face enrolled yet', q.no_face, '/register', 'cannot be marked'],
+                ['Attendance disputes', q.grievances, '/approvals#q-grievances', ''],
+                ['Corrections', q.corrections, '/approvals#q-corrections', ''],
+                ['Face registrations', q.face_requests, '/approvals#q-face', ''],
+                ['Detail changes', q.profile_requests, '/approvals#q-profile', ''],
+                // The list of who still needs a face, not a blank enrolment form.
+                ['No face enrolled yet', q.no_face, '/people?face=no', 'cannot be marked'],
             ];
             const html = rows.map(function (r) {
                 const label = r[0], n = r[1] || 0, href = r[2], note = r[3];

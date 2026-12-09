@@ -769,8 +769,14 @@
             await Promise.all([loadStudents(), loadBatchFilter(), loadMinimum()]);
             // ?student=<id> opens that student straight away, so other pages can
             // link to one person instead of saying "go and find them".
-            const want = parseInt(new URLSearchParams(location.search).get('student'));
+            const qs = new URLSearchParams(location.search);
+            const want = parseInt(qs.get('student'));
             if (want) openStudent(want);
+            // ?face=no lists who still has no face enrolled (linked from the dashboard).
+            if (qs.get('face') === 'no') {
+                document.getElementById('faceFilter').value = 'no';
+                renderStudents();
+            }
         });
     </script>
 </body>
