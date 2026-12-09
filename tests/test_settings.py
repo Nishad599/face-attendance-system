@@ -195,3 +195,12 @@ def test_settings_page_has_both_fields(page):
     assert 'id="instLockDays"' in page
     assert 'id="instMinPct"' in page
     assert "lock_days" in page and "min_attendance_pct" in page
+
+
+def test_blank_lock_days_or_minimum_is_not_saved_as_zero(page):
+    """Number('') is 0, and lock_days 0 locks every past day. A blank box must
+    leave the key out of the request (JSON.stringify drops undefined)."""
+    assert "lock_days: Number(" not in page and "min_attendance_pct: Number(" not in page
+    assert "lock_days: num('instLockDays')" in page
+    assert "min_attendance_pct: num('instMinPct')" in page
+    assert re.search(r"const num = id => \{[^}]*=== '' \? undefined : Number\(", page)

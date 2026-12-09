@@ -352,6 +352,9 @@
             const msg = document.getElementById('instMsg');
             msg.textContent = 'Saving…';
             msg.style.color = 'var(--text-secondary)';
+            // A blank box leaves the key out (undefined is dropped by JSON.stringify):
+            // Number('') would save 0, and lock_days 0 locks every past day.
+            const num = id => { const v = document.getElementById(id).value.trim(); return v === '' ? undefined : Number(v); };
             try {
                 const d = await (await fetch('/api/admin/institute', {
                     method: 'PUT', headers: { 'Content-Type': 'application/json' },
@@ -363,8 +366,8 @@
                         address: document.getElementById('instAddress').value,
                         phone: document.getElementById('instPhone').value,
                         website: document.getElementById('instWebsite').value,
-                        lock_days: Number(document.getElementById('instLockDays').value),
-                        min_attendance_pct: Number(document.getElementById('instMinPct').value)
+                        lock_days: num('instLockDays'),
+                        min_attendance_pct: num('instMinPct')
                     })
                 })).json();
                 msg.textContent = d.message || d.detail || (d.success ? 'Saved' : 'Failed');

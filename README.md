@@ -148,8 +148,8 @@ Tabs: Mark Attendance · Analytics · Face Requests · Detail Requests · Grieva
 - Monthly register, defaulter list (below the minimum) as PDF or Excel, and an attendance certificate as PDF — teacher batch view, admin Insights (batch) and People (certificate) pages, student portal (own certificate)
 
 ### Records
-- **Locked days:** a day locks after `lock_days` (default 7). Teachers editing a locked day raise a correction request that an admin approves (nobody approves their own); admins must give a reason. Disputes on locked days become corrections. Future dates are refused
-- **Medical leave:** teachers record it (optional certificate number); those days leave the working-day count. The teacher or an institute admin can cancel it
+- **Locked days:** a day locks after `lock_days` (default 7). Teachers editing a locked day raise a correction request that an admin approves (nobody approves their own); admins edit a locked day directly but must give a reason (the teacher page asks for it). A dispute on a locked day becomes a correction when a teacher approves it; an admin's approval marks the day directly (audited). Future dates are refused
+- **Medical leave:** teachers record it (optional certificate number); those days leave the working-day count, except days the student fully attended (a present day stays present; a partly attended leave day is excused). Cancelling is API-only for now (`POST /api/teacher/medical-leave/{id}/cancel`, by the recording teacher or an institute admin)
 - **Settings** (`/settings`): each institute admin sets lock days (0–90) and the minimum attendance % (1–100, default 75)
 
 ### What changed in percentages
@@ -361,6 +361,7 @@ A representative selection:
 | **Student portal** | `GET /api/student/me` · `/api/student/profile` · `/api/student/calendar` · `/api/student/timetable` · `/api/student/schedule` · `/api/student/subjects` · `/api/student/leaves` · `/api/student/grievances` · `/api/student/consent` |
 | **Student requests** | `POST /api/student/leave` · `/api/student/grievance` · `/api/student/profile-request` · `/api/student/register-face/start` · `/api/student/register-face/complete` |
 | **Teacher review** | `GET /api/teacher/leaves` · `/api/teacher/grievances` · `/api/teacher/face-requests` · `/api/teacher/profile-requests` and a matching `POST …/action` for each |
+| **Corrections & medical leave** | `POST /api/corrections` (teacher, locked day) · `GET /api/corrections` · `POST /api/corrections/{id}/action` (admin, not your own) · `POST /api/teacher/medical-leave` · `/api/teacher/medical-leave/{id}/cancel` |
 | **Teacher batch** | `GET /api/teacher/batch/{id}/students` · `…/analytics` · `…/subject-analytics` · `…/export` |
 | **Subjects & timetable** | `GET/POST /api/courses/{id}/subjects` · `PUT/DELETE /api/subjects/{id}` · `GET/PUT /api/courses/{id}/timetable` · `GET /api/courses/{id}/schedule` · `POST /api/courses/{id}/events` |
 | **Live & analytics** | `GET /api/attendance/live-count` · `/api/attendance/today` · `/api/dashboard/stats` · `/api/analytics/heatmap` · `/api/analytics/at-risk` · `/api/analytics/day-of-week` · `/api/analytics/student/{id}/sparkline` |
