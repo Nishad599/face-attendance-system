@@ -51,7 +51,10 @@ CREATE TABLE institutes (
     about TEXT,
     address TEXT,
     phone TEXT,
-    website TEXT
+    website TEXT,
+    -- migrate_phase14: attendance lock window and minimum percentage.
+    lock_days INTEGER DEFAULT 7,
+    min_attendance_pct REAL DEFAULT 75
 );
 CREATE TABLE courses (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -169,8 +172,20 @@ CREATE TABLE leave_requests (
     student_id INTEGER NOT NULL, course_id INTEGER,
     start_date DATE NOT NULL, end_date DATE NOT NULL,
     reason TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
-    created_at TIMESTAMP, reviewed_by INTEGER, reviewed_at TIMESTAMP, review_note TEXT
+    created_at TIMESTAMP, reviewed_by INTEGER, reviewed_at TIMESTAMP, review_note TEXT,
+    -- migrate_phase14: medical leave.
+    leave_type TEXT DEFAULT 'personal', certificate_no TEXT, recorded_by INTEGER
 );
+-- migrate_phase14: requests to change locked attendance.
+CREATE TABLE correction_requests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    course_id INTEGER NOT NULL, date DATE NOT NULL, session_type TEXT,
+    student_ids TEXT NOT NULL, status_to TEXT NOT NULL, reason TEXT NOT NULL,
+    requested_by INTEGER NOT NULL, grievance_id INTEGER,
+    status TEXT NOT NULL DEFAULT 'pending', reviewed_by INTEGER,
+    reviewed_at TIMESTAMP, review_note TEXT, created_at TIMESTAMP
+);
+CREATE INDEX idx_correction_requests_course_status ON correction_requests (course_id, status);
 CREATE TABLE alert_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     student_id INTEGER NOT NULL, kind TEXT NOT NULL, period TEXT NOT NULL,

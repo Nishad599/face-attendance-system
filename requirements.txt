@@ -91,3 +91,7 @@ websockets==15.0.1
 pytz==2024.1
 psycopg2-binary>=2.9.0
 pytest>=7.0
+
+reportlab==4.5.1
+openpyxl==3.1.5
+et_xmlfile==2.0.0
