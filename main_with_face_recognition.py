@@ -6735,8 +6735,8 @@ async def request_leave(data: dict = Body(...), session: Dict[str, Any] = Depend
                     "message": "You already have a leave request covering some of those dates"}
 
         cur.execute(
-            "INSERT INTO leave_requests (student_id, course_id, start_date, end_date, reason, status) "
-            "VALUES (?, ?, ?, ?, ?, 'pending')",
+            "INSERT INTO leave_requests (student_id, course_id, start_date, end_date, reason, status, "
+            "leave_type) VALUES (?, ?, ?, ?, ?, 'pending', 'personal')",
             (sid, info.get("course_id"), start.strftime("%Y-%m-%d"),
              end.strftime("%Y-%m-%d"), reason),
         )
@@ -6803,7 +6803,8 @@ async def teacher_leaves(status: str = "pending",
         allowed = teacher_allowed_course_ids(session)  # None = admin (all)
         rows = attendance_system.conn.execute(
             "SELECT l.id, l.student_id, s.student_id, s.name, l.course_id, c.name, "
-            "l.start_date, l.end_date, l.reason, l.status, l.created_at "
+            "l.start_date, l.end_date, l.reason, l.status, l.created_at, "
+            "l.leave_type, l.certificate_no "
             "FROM leave_requests l JOIN students s ON s.id = l.student_id "
             "LEFT JOIN courses c ON c.id = l.course_id "
             "WHERE l.status = ? ORDER BY l.start_date ASC",
@@ -6833,10 +6834,78 @@ async def teacher_leaves(status: str = "pending",
                 "working_days": working,
                 "reason": r[8], "status": r[9], "created_at": r[10],
                 "upcoming": bool(s and s >= date.today()),
+                "leave_type": r[11] or "personal", "certificate_no": r[12],
             })
         return {"success": True, "leaves": out, "count": len(out)}
     except Exception as e:
         return {"success": False, "message": str(e)}
+
+
+@app.post("/api/teacher/medical-leave")
+async def record_medical_leave(data: dict = Body(...),
+                               session: Dict[str, Any] = Depends(require_teacher_or_admin)):
+    """Record leave for days already past, after seeing a certificate.
+
+    Only the reason and an optional certificate number are kept: no files, no
+    health details. Approved at once; it changes no attendance rows, so locked
+    days are fine.
+    """
+    try:
+        sid = int(data.get("student_id"))
+    except (TypeError, ValueError):
+        return {"success": False, "message": "student_id is required"}
+    assert_student_allowed(session, sid)   # 403/404 must reach the client
+    start, end = _parse_date(data.get("start_date")), _parse_date(data.get("end_date"))
+    reason = (data.get("reason") or "").strip()[:200]
+    cert = (data.get("certificate_no") or "").strip()[:50] or None
+    if not start or not end:
+        return {"success": False, "message": "Valid start and end dates are required"}
+    if not reason:
+        return {"success": False, "message": "Please give a reason"}
+    if end < start:
+        return {"success": False, "message": "End date cannot be before the start date"}
+    if end > records.today_ist():
+        return {"success": False, "message": "Medical leave can only be recorded for days already past"}
+    if (end - start).days + 1 > LEAVE_MAX_DAYS:
+        return {"success": False, "message": f"Leave cannot exceed {LEAVE_MAX_DAYS} days"}
+    me = session.get("user_info", {}).get("id")
+    conn = attendance_system.conn
+    course_id = conn.execute("SELECT course_id FROM students WHERE id = ?", (sid,)).fetchone()[0]
+    cur = conn.cursor()
+    cur.execute(
+        "INSERT INTO leave_requests (student_id, course_id, start_date, end_date, reason, status, "
+        "leave_type, certificate_no, recorded_by, reviewed_by, reviewed_at) "
+        "VALUES (?, ?, ?, ?, ?, 'approved', 'medical', ?, ?, ?, CURRENT_TIMESTAMP)",
+        (sid, course_id, start.isoformat(), end.isoformat(), reason, cert, me, me))
+    lid = cur.lastrowid
+    conn.commit()
+    audit(session, "medical_leave", target=f"student {sid}", course_id=course_id,
+          details=f"leave={lid} {start.isoformat()}..{end.isoformat()}")
+    return {"success": True, "id": lid, "message": "Medical leave recorded"}
+
+
+@app.post("/api/teacher/medical-leave/{leave_id}/cancel")
+async def cancel_medical_leave(leave_id: int,
+                               session: Dict[str, Any] = Depends(require_teacher_or_admin)):
+    """Cancel a recorded medical leave: the person who recorded it, or an admin of that institute."""
+    conn = attendance_system.conn
+    row = conn.execute(
+        "SELECT student_id, course_id, start_date, end_date, recorded_by, status "
+        "FROM leave_requests WHERE id = ? AND leave_type = 'medical'", (leave_id,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Medical leave not found")
+    if row[1] is not None and not tenancy.session_may_touch_course(conn, session, row[1]):
+        raise HTTPException(status_code=403, detail="Not your institute")
+    me = session.get("user_info", {}).get("id")
+    if session.get("user_type") == "teacher" and row[4] != me:
+        raise HTTPException(status_code=403, detail="Only who recorded it, or an admin, can cancel")
+    if row[5] != "approved":
+        return {"success": False, "message": "Already " + str(row[5])}
+    conn.execute("UPDATE leave_requests SET status = 'cancelled' WHERE id = ?", (leave_id,))
+    conn.commit()
+    audit(session, "medical_leave_cancel", target=f"student {row[0]}", course_id=row[1],
+          details=f"leave={leave_id} {str(row[2])[:10]}..{str(row[3])[:10]}")
+    return {"success": True, "message": "Medical leave cancelled"}
 
 
 @app.post("/api/teacher/leaves/action")

@@ -359,6 +359,28 @@
         </div>
     </div>
 
+    <!-- Medical leave modal: reason and certificate number only, no files -->
+    <div class="app-modal-overlay" id="medLeaveModal">
+        <div class="app-modal">
+            <div class="app-modal-header">
+                <h3>Record medical leave</h3>
+                <button class="app-modal-close" onclick="document.getElementById('medLeaveModal').classList.remove('active')">&times;</button>
+            </div>
+            <div class="app-modal-body">
+                <input type="hidden" id="medStuId">
+                <p id="medStuName" class="muted"></p>
+                <div class="app-form-group"><label class="app-form-label">From</label><input type="date" id="medStart" class="app-form-input"></div>
+                <div class="app-form-group"><label class="app-form-label">To (not after today)</label><input type="date" id="medEnd" class="app-form-input"></div>
+                <div class="app-form-group"><label class="app-form-label">Reason</label><input type="text" id="medReason" maxlength="200" class="app-form-input"></div>
+                <div class="app-form-group"><label class="app-form-label">Certificate no (optional)</label><input type="text" id="medCert" maxlength="50" class="app-form-input"></div>
+            </div>
+            <div class="app-modal-footer">
+                <button class="app-btn app-btn-subtle" onclick="document.getElementById('medLeaveModal').classList.remove('active')">Cancel</button>
+                <button class="app-btn app-btn-primary" onclick="saveMedLeave()">Record</button>
+            </div>
+        </div>
+    </div>
+
     <div class="app-toast" id="toast" style="display:none;"></div>
 
     <script>
@@ -817,6 +839,7 @@
                         <td><div class="row-actions">
                             <a class="app-btn app-btn-primary app-btn-sm" href="${url}" title="Capture face photos"><i class="fa-solid fa-camera"></i> ${s.has_face ? 'Re-register' : 'Register'}</a>
                             <button class="app-btn app-btn-subtle app-btn-sm" title="Edit details" onclick='editStudent(${s.id})'><i class="fa-solid fa-pen"></i> Edit</button>
+                            <button class="app-btn app-btn-subtle app-btn-sm" title="Record medical leave" onclick='openMedLeave(${s.id}, "${esc(s.name)}")'><i class="fa-solid fa-notes-medical"></i> Medical</button>
                             <button class="app-btn app-btn-subtle app-btn-sm" title="Reset password to their DOB" onclick='resetStudentPw(${s.id}, "${esc(s.name)}")'><i class="fa-solid fa-key"></i> Reset</button>
                             <button class="app-btn app-btn-subtle app-btn-sm" title="Email login details (resets password)" onclick='sendWelcome(${s.id}, "${esc(s.name)}")'><i class="fa-solid fa-envelope"></i> Send login</button>
                             <button class="app-btn app-btn-danger app-btn-sm" title="Delete student" onclick='deleteStudent(${s.id}, "${esc(s.name)}")'><i class="fa-solid fa-trash"></i></button>
@@ -879,6 +902,27 @@
             const data = await res.json();
             toast(data.message || (data.success ? 'Saved' : 'Failed'), data.success ? 'success' : 'error');
             if (data.success) { document.getElementById('editStuModal').classList.remove('active'); loadBatchStudents(); }
+        }
+        function openMedLeave(id, name) {
+            document.getElementById('medStuId').value = id;
+            document.getElementById('medStuName').textContent = name;
+            ['medStart', 'medEnd', 'medReason', 'medCert'].forEach(i => document.getElementById(i).value = '');
+            document.getElementById('medLeaveModal').classList.add('active');
+        }
+        async function saveMedLeave() {
+            const payload = {
+                student_id: parseInt(document.getElementById('medStuId').value),
+                start_date: document.getElementById('medStart').value,
+                end_date: document.getElementById('medEnd').value,
+                reason: document.getElementById('medReason').value.trim(),
+                certificate_no: document.getElementById('medCert').value.trim(),
+            };
+            const res = await fetch('/api/teacher/medical-leave', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+            });
+            const data = await res.json();
+            toast(data.message || data.detail || 'Failed', data.success ? 'success' : 'error');
+            if (data.success) document.getElementById('medLeaveModal').classList.remove('active');
         }
         async function sendWelcome(id, name) {
             if (!confirm(`Email login details to ${name}?
