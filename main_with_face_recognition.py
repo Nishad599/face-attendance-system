@@ -2448,9 +2448,16 @@ async def registration_page(request: Request, session: Dict[str, Any] = Depends(
 
 @app.get("/attendance", response_class=HTMLResponse)
 async def attendance_page(request: Request, session: Optional[Dict[str, Any]] = Depends(get_current_session)):
-    """Live attendance page (admins, teachers, operators, and batch terminals)."""
+    """Live attendance page, for batch terminals and operators.
+
+    Admins and teachers mark from the kiosk or their own pages, so they are
+    sent home rather than shown a camera page they should not be running.
+    """
     if not session:
         return RedirectResponse(url="/login")
+    home = {"admin": "/dashboard", "teacher": "/teacher"}.get(session.get("user_type"))
+    if home:
+        return RedirectResponse(url=home)
     if session.get("user_type") not in ("admin", "user", "teacher", "terminal"):
         raise HTTPException(status_code=403, detail="Access denied")
     info = session.get("user_info", {})

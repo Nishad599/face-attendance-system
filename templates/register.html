@@ -332,7 +332,6 @@
                         <li>Your data is securely stored</li>
                         {% if face_recognition_available %}
                         <li>Attendance will be automatically tracked</li>
-                        <li>Visit the Live Attendance page to test recognition</li>
                         {% else %}
                         <li>Manual attendance tracking available</li>
                         {% endif %}
@@ -340,7 +339,6 @@
                     </ul>
                 </div>
                 <button class="btn btn-primary" onclick="goToDashboard()">Go to Dashboard</button>
-                <button class="btn btn-secondary" onclick="goToAttendance()">Try Live Attendance</button>
             </div>
         </div>
     </div>
@@ -599,7 +597,6 @@
         }
 
         function goToDashboard() { window.location.href = "/dashboard"; }
-        function goToAttendance() { window.location.href = '/attendance'; }
 
         // Show skip after 3 photos
         setInterval(() => {
