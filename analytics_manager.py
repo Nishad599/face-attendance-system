@@ -121,6 +121,7 @@ class AnalyticsManager:
                 s_join = start_date
             calc_start = max(s_join, start_date)
             s_hol, s_leave = self._excused(cur, hol_cache, s_id, s_course, calc_start, end_date)
+            s_leave = s_leave - present_map.get(s_id, set())  # a present day stays present
             working_days = 0
             t = calc_start
             while t <= end_date:

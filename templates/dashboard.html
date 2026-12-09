@@ -544,8 +544,20 @@
             });
         }
 
+        // The institute's minimum attendance %; colours turn amber within 10 points of it.
+        let MIN_PCT = 75;
+        async function loadMinimum() {
+            try {
+                const d = await (await fetch('/api/admin/institute')).json();
+                const m = d && d.institute && d.institute.min_attendance_pct;
+                if (m) MIN_PCT = Number(m);
+            } catch (e) { /* platform owner or no institute: keep 75 */ }
+        }
+
+        // Today in India: toISOString() is UTC, a day behind until 05:30 IST.
+        function istDate() { return new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }); }
         function rateColour(rate) {
-            return rate < 75 ? 'var(--status-bad-text)' : (rate < 85 ? 'var(--status-warn-text)' : 'var(--status-ok-text)');
+            return rate < MIN_PCT ? 'var(--status-bad-text)' : (rate < MIN_PCT + 10 ? 'var(--status-warn-text)' : 'var(--status-ok-text)');
         }
 
         function duration(seconds) {
@@ -687,7 +699,7 @@
                 } else {
                     sub = 'no session open right now';
                 }
-                const low = b.pct < 75 ? ' class="low"' : '';
+                const low = b.pct < MIN_PCT ? ' class="low"' : '';
                 return '<div class="ov-batch">' +
                     '<div class="ov-batch-top"><span style="font-weight:600;">' + esc(b.batch) +
                     '</span>' + right + '</div>' +
@@ -747,7 +759,7 @@
                     '<svg viewBox="0 0 ' + w + ' ' + h + '" width="100%" height="110" ' +
                     'role="img" aria-label="Attendance rate over the last 30 days, ' +
                     'averaging ' + d.avg_attendance + ' percent">' +
-                    '<line x1="0" y1="' + y(75) + '" x2="' + w + '" y2="' + y(75) +
+                    '<line x1="0" y1="' + y(MIN_PCT) + '" x2="' + w + '" y2="' + y(MIN_PCT) +
                     // var() is not valid in an SVG presentation attribute, so
                     // the token goes through style instead.
                     '" style="stroke: var(--status-warn-solid)" stroke-width="1.5" ' +
@@ -758,7 +770,7 @@
                     'vector-effect="non-scaling-stroke"></polyline></svg>' +
                     '<div class="ov-sub" style="margin-top:8px;font-size:.8rem;">' +
                     '<span style="color:var(--status-info-text);font-weight:700;">—</span> daily rate &nbsp; ' +
-                    '<span style="color:var(--status-warn-text);font-weight:700;">- -</span> 75% floor</div>' +
+                    '<span style="color:var(--status-warn-text);font-weight:700;">- -</span> ' + MIN_PCT + '% minimum</div>' +
                     '<div class="d-flex gap-8" style="margin-top:14px;">' +
                     '<div class="ov-chip" style="flex:1;"><div class="v">30-day average</div>' +
                     '<div class="num" style="font-size:1.3rem;font-weight:600;">' +
@@ -859,7 +871,7 @@
                     // `at` is "YYYY-MM-DD HH:MM:SS"; show the clock for today,
                     // the date for anything older.
                     const stamp = String(e.at || '');
-                    const sameDay = stamp.slice(0, 10) === new Date().toISOString().slice(0, 10);
+                    const sameDay = stamp.slice(0, 10) === istDate();
                     const when = sameDay ? stamp.slice(11, 16) : stamp.slice(5, 10);
                     const who = e.actor_name || e.actor_type || 'system';
                     const what = [e.action, e.target].filter(Boolean).join(' · ');
@@ -932,7 +944,7 @@
 
         function instMonthValue() {
             const el = document.getElementById('instMonth');
-            if (!el.value) el.value = new Date().toISOString().slice(0, 7);
+            if (!el.value) el.value = istDate().slice(0, 7);
             return el.value;
         }
 
@@ -1144,8 +1156,9 @@
             } catch (e) { }
         }
 
-        document.addEventListener('DOMContentLoaded', function () {
+        document.addEventListener('DOMContentLoaded', async function () {
             instMonthValue();
+            await loadMinimum();
             loadAll();
             loadSessionConfig();
 

@@ -335,7 +335,8 @@
         function dlReport(kind, fmt) {
             const cid = document.getElementById('analyticsBatch').value;
             if (!cid) { alert('Pick a batch first'); return; }
-            const m = document.getElementById('regMonth').value || new Date().toISOString().slice(0, 7);
+            const m = document.getElementById('regMonth').value ||
+                new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }).slice(0, 7);  // IST, not UTC
             window.location.href = '/api/reports/' + kind + '/' + cid + '?format=' + fmt + (kind === 'register' ? '&month=' + m : '');
         }
     </script>

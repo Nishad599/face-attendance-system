@@ -243,3 +243,45 @@ def test_dashboard_at_risk_uses_server_default():
     assert "threshold=75" not in js
     people = open(os.path.join(ROOT, "templates", "people.html"), encoding="utf-8").read()
     assert "days to reach 75%" not in people
+
+
+def test_leaderboard_keeps_attended_days_inside_leave(seeded, db, patched_db, monkeypatch):
+    """Leave over a day the student attended must not lower the Insights
+    leaderboard figure: a present day stays present."""
+    import analytics_manager
+    from datetime import timedelta
+    monkeypatch.setattr(analytics_manager, "get_connection", reports.get_connection)
+    sid = seeded["ids"]["C"]
+    name = db.execute("SELECT name FROM students WHERE id = ?", (sid,)).fetchone()[0]
+    db.execute("DELETE FROM attendance WHERE student_id = ?", (sid,))
+    recent = [date.today() - timedelta(days=k) for k in range(1, 12)]
+    recent = [d for d in recent if d.weekday() != 6][:4]
+    for d in recent[:2]:   # attends 2 of the last 4 working days
+        db.execute("INSERT INTO attendance (student_id, date, time_in, status, course_id) "
+                   "VALUES (?, ?, '09:00:00', 'present', 1)", (sid, d.isoformat()))
+    db.commit()
+
+    def pct():
+        board = analytics_manager.AnalyticsManager().get_class_analytics(days=14, course_id=1)
+        rows = board["top_performers"] + board["low_attendance"]
+        return next(r["pct"] for r in rows if r["name"] == name)
+
+    before = pct()
+    db.execute("INSERT INTO leave_requests (student_id, course_id, start_date, end_date, reason, "
+               "status, created_at) VALUES (?, 1, ?, ?, 'x', 'approved', CURRENT_TIMESTAMP)",
+               (sid, recent[0].isoformat(), recent[0].isoformat()))
+    db.commit()
+    assert pct() == before
+
+
+@needs_app
+def test_calendar_and_teacher_analytics_report_the_minimum(seeded, db, patched_db, app_db):
+    db.execute("INSERT INTO institutes (id, name, slug, min_attendance_pct) VALUES (1, 'I', 'i', 80)")
+    db.execute("UPDATE courses SET institute_id = 1 WHERE id = 1")
+    db.commit()
+    sid = seeded["ids"]["B"]
+    cal = app_db.run_until_complete(_app.student_calendar(
+        session={"user_type": "student", "user_info": {"id": sid}}))
+    assert cal["summary"]["minimum"] == 80
+    an = app_db.run_until_complete(_app.teacher_batch_analytics(1, session=session_for("admin", 1)))
+    assert an["summary"]["minimum"] == 80

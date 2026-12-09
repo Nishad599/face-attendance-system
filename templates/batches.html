@@ -282,7 +282,7 @@
                     <td><div class="row-actions">
                         <button class="app-btn app-btn-subtle app-btn-sm" onclick='editBatch(${c.id})'><i class="fa-solid fa-pen"></i></button>
                         <button class="app-btn app-btn-subtle app-btn-sm" onclick='toggleBatch(${c.id}, ${c.is_active ? 0 : 1})'>${c.is_active ? 'Deactivate' : 'Activate'}</button>
-                        <button class="app-btn app-btn-danger app-btn-sm" onclick='deleteBatch(${c.id}, "${esc(c.name)}", ${c.student_count})'><i class="fa-solid fa-trash"></i></button>
+                        <button class="app-btn app-btn-danger app-btn-sm" onclick="deleteBatch(${c.id}, ${esc(JSON.stringify(c.name))}, ${c.student_count})"><i class="fa-solid fa-trash"></i></button>
                     </div></td>
                 </tr>`).join('');
         }
@@ -387,7 +387,7 @@
                     <td><span class="app-badge ${t.is_active ? 'app-badge-success' : 'app-badge-neutral'}">${t.is_active ? 'Active' : 'Inactive'}</span></td>
                     <td><div class="row-actions">
                         <button class="app-btn app-btn-subtle app-btn-sm" onclick='editTeacher(${t.id})'><i class="fa-solid fa-pen"></i></button>
-                        <button class="app-btn app-btn-danger app-btn-sm" onclick='deleteTeacher(${t.id}, "${esc(t.username)}")'><i class="fa-solid fa-trash"></i></button>
+                        <button class="app-btn app-btn-danger app-btn-sm" onclick="deleteTeacher(${t.id}, ${esc(JSON.stringify(t.username))})"><i class="fa-solid fa-trash"></i></button>
                     </div></td>
                 </tr>`).join('');
             window._teachersCache = teachers;

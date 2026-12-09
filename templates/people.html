@@ -374,8 +374,18 @@
             });
         }
 
+        // The institute's minimum attendance %; colours turn amber within 10 points of it.
+        let MIN_PCT = 75;
+        async function loadMinimum() {
+            try {
+                const d = await (await fetch('/api/admin/institute')).json();
+                const m = d && d.institute && d.institute.min_attendance_pct;
+                if (m) MIN_PCT = Number(m);
+            } catch (e) { /* platform owner or no institute: keep 75 */ }
+        }
+
         function rateColour(r) {
-            return r < 75 ? 'var(--status-bad-text)' : (r < 85 ? 'var(--status-warn-text)' : 'var(--status-ok-text)');
+            return r < MIN_PCT ? 'var(--status-bad-text)' : (r < MIN_PCT + 10 ? 'var(--status-warn-text)' : 'var(--status-ok-text)');
         }
 
         let STUDENTS = [];
@@ -586,7 +596,7 @@
                 'aria-label="Close panel"><i class="fa-solid fa-xmark"></i></button></div>';
 
             if (rate !== null) {
-                const low = rate < 75 ? ' class="low"' : '';
+                const low = rate < (a.threshold || MIN_PCT) ? ' class="low"' : '';
                 html += '<div class="pp-stat">' +
                     '<div><div class="v" style="color:' + rateColour(rate) + '">' + rate + '%</div>' +
                     '<div class="l">course to date</div></div>' +
@@ -756,7 +766,7 @@
         }
 
         document.addEventListener('DOMContentLoaded', async function () {
-            await Promise.all([loadStudents(), loadBatchFilter()]);
+            await Promise.all([loadStudents(), loadBatchFilter(), loadMinimum()]);
             // ?student=<id> opens that student straight away, so other pages can
             // link to one person instead of saying "go and find them".
             const want = parseInt(new URLSearchParams(location.search).get('student'));

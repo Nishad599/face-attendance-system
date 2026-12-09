@@ -373,6 +373,7 @@
             <div class="app-modal-body">
                 <input type="hidden" id="medStuId">
                 <p id="medStuName" class="muted"></p>
+                <div id="medExisting" style="margin-bottom:12px;"></div>
                 <div class="app-form-group"><label class="app-form-label">From</label><input type="date" id="medStart" class="app-form-input"></div>
                 <div class="app-form-group"><label class="app-form-label">To (not after today)</label><input type="date" id="medEnd" class="app-form-input"></div>
                 <div class="app-form-group"><label class="app-form-label">Reason</label><input type="text" id="medReason" maxlength="200" class="app-form-input"></div>
@@ -380,7 +381,7 @@
             </div>
             <div class="app-modal-footer">
                 <button class="app-btn app-btn-subtle" onclick="document.getElementById('medLeaveModal').classList.remove('active')">Cancel</button>
-                <button class="app-btn app-btn-primary" onclick="saveMedLeave()">Record</button>
+                <button class="app-btn app-btn-primary" id="medSaveBtn" onclick="saveMedLeave()">Record</button>
             </div>
         </div>
     </div>
@@ -396,10 +397,12 @@
             t.className = 'app-toast app-toast-' + (type === 'error' ? 'error' : (type === 'info' ? 'info' : 'success'));
             t.style.display = 'block'; setTimeout(() => t.style.display = 'none', 3200);
         }
+        // Today in India: toISOString() is UTC, a day behind until 05:30 IST.
+        function istDate() { return new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }); }
         function currentBatch() { return parseInt(document.getElementById('batchSelect').value) || null; }
 
         async function init() {
-            document.getElementById('markDate').value = new Date().toISOString().slice(0, 10);
+            document.getElementById('markDate').value = istDate();
             const res = await fetch('/api/courses');
             const data = await res.json();
             batches = (data.courses || []).filter(c => c.is_active);
@@ -444,7 +447,7 @@
         // Register is for the month of the "to" date (else this month); defaulters use from/to.
         function downloadRegister(fmt) {
             const cid = currentBatch(); if (!cid) { toast('Pick a batch first', 'error'); return; }
-            const e = document.getElementById('expEnd').value || new Date().toISOString().slice(0, 10);
+            const e = document.getElementById('expEnd').value || istDate();
             window.location.href = `/api/reports/register/${cid}?month=${e.slice(0, 7)}&format=${fmt}`;
         }
         function downloadDefaulters(fmt) {
@@ -460,9 +463,9 @@
             const cid = currentBatch(); if (!cid) return;
             // default export range: 1st of this month → today
             if (!document.getElementById('expEnd').value) {
-                const t = new Date();
-                document.getElementById('expEnd').value = t.toISOString().slice(0, 10);
-                document.getElementById('expStart').value = new Date(t.getFullYear(), t.getMonth(), 1).toISOString().slice(0, 10);
+                const today = istDate();
+                document.getElementById('expEnd').value = today;
+                document.getElementById('expStart').value = today.slice(0, 8) + '01';
             }
             const res = await fetch(`/api/teacher/batch/${cid}/analytics`);
             const data = await res.json();
@@ -504,13 +507,14 @@
 
             // Per-student table
             const ps = data.per_student || [];
+            const minPct = (data.summary && data.summary.minimum) || 75;
             const tb = document.getElementById('anPerStudent');
             tb.innerHTML = ps.length ? ps.map(p => `
                 <tr>
                     <td><strong>${esc(p.student_id)}</strong></td>
                     <td>${esc(p.name)}</td>
                     <td>${p.present_days}/${p.working_days}</td>
-                    <td><span class="app-badge ${p.rate < 75 ? 'app-badge-danger' : (p.rate < 85 ? 'app-badge-warning' : 'app-badge-success')}">${p.rate}%</span></td>
+                    <td><span class="app-badge ${p.rate < minPct ? 'app-badge-danger' : (p.rate < minPct + 10 ? 'app-badge-warning' : 'app-badge-success')}">${p.rate}%</span></td>
                 </tr>`).join('') : '<tr><td colspan="4" class="muted">No students.</td></tr>';
         }
 
@@ -887,10 +891,10 @@
                         <td><div class="row-actions">
                             <a class="app-btn app-btn-primary app-btn-sm" href="${url}" title="Capture face photos"><i class="fa-solid fa-camera"></i> ${s.has_face ? 'Re-register' : 'Register'}</a>
                             <button class="app-btn app-btn-subtle app-btn-sm" title="Edit details" onclick='editStudent(${s.id})'><i class="fa-solid fa-pen"></i> Edit</button>
-                            <button class="app-btn app-btn-subtle app-btn-sm" title="Record medical leave" onclick='openMedLeave(${s.id}, "${esc(s.name)}")'><i class="fa-solid fa-notes-medical"></i> Medical</button>
-                            <button class="app-btn app-btn-subtle app-btn-sm" title="Reset password to their DOB" onclick='resetStudentPw(${s.id}, "${esc(s.name)}")'><i class="fa-solid fa-key"></i> Reset</button>
-                            <button class="app-btn app-btn-subtle app-btn-sm" title="Email login details (resets password)" onclick='sendWelcome(${s.id}, "${esc(s.name)}")'><i class="fa-solid fa-envelope"></i> Send login</button>
-                            <button class="app-btn app-btn-danger app-btn-sm" title="Delete student" onclick='deleteStudent(${s.id}, "${esc(s.name)}")'><i class="fa-solid fa-trash"></i></button>
+                            <button class="app-btn app-btn-subtle app-btn-sm" title="Record medical leave" onclick="openMedLeave(${s.id}, ${esc(JSON.stringify(s.name))})"><i class="fa-solid fa-notes-medical"></i> Medical</button>
+                            <button class="app-btn app-btn-subtle app-btn-sm" title="Reset password to their DOB" onclick="resetStudentPw(${s.id}, ${esc(JSON.stringify(s.name))})"><i class="fa-solid fa-key"></i> Reset</button>
+                            <button class="app-btn app-btn-subtle app-btn-sm" title="Email login details (resets password)" onclick="sendWelcome(${s.id}, ${esc(JSON.stringify(s.name))})"><i class="fa-solid fa-envelope"></i> Send login</button>
+                            <button class="app-btn app-btn-danger app-btn-sm" title="Delete student" onclick="deleteStudent(${s.id}, ${esc(JSON.stringify(s.name))})"><i class="fa-solid fa-trash"></i></button>
                         </div></td></tr>`;
                 }).join('');
             }
@@ -956,6 +960,27 @@
             document.getElementById('medStuName').textContent = name;
             ['medStart', 'medEnd', 'medReason', 'medCert'].forEach(i => document.getElementById(i).value = '');
             document.getElementById('medLeaveModal').classList.add('active');
+            loadMedExisting(id);
+        }
+        // Medical leave already recorded for this student, each with a Cancel button.
+        async function loadMedExisting(sid) {
+            const box = document.getElementById('medExisting');
+            box.innerHTML = '';
+            const data = await (await fetch('/api/teacher/leaves?status=approved')).json();
+            const mine = (data.leaves || []).filter(l => l.student_db_id === sid && l.leave_type === 'medical');
+            if (!mine.length) return;
+            box.innerHTML = '<div class="app-form-label">Already recorded</div>' + mine.map(l => `
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--color-border, #e5e7eb);">
+                    <span>${esc(l.start_date)} → ${esc(l.end_date)} · ${esc(l.reason)}${l.certificate_no ? ' · cert ' + esc(l.certificate_no) : ''}</span>
+                    <button class="app-btn app-btn-danger app-btn-sm" onclick="cancelMedLeave(${l.id}, ${sid})">Cancel</button>
+                </div>`).join('');
+        }
+        async function cancelMedLeave(id, sid) {
+            if (!confirm('Cancel this medical leave? Those days count as working days again.')) return;
+            const res = await fetch('/api/teacher/medical-leave/' + id + '/cancel', { method: 'POST' });
+            const data = await res.json();
+            toast(data.message || data.detail || 'Failed', data.success ? 'success' : 'error');
+            loadMedExisting(sid);
         }
         async function saveMedLeave() {
             const payload = {
@@ -965,10 +990,15 @@
                 reason: document.getElementById('medReason').value.trim(),
                 certificate_no: document.getElementById('medCert').value.trim(),
             };
-            const res = await fetch('/api/teacher/medical-leave', {
-                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
-            });
-            const data = await res.json();
+            const btn = document.getElementById('medSaveBtn');
+            btn.disabled = true;  // a double-click would record the leave twice
+            let data;
+            try {
+                const res = await fetch('/api/teacher/medical-leave', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+                });
+                data = await res.json();
+            } finally { btn.disabled = false; }
             toast(data.message || data.detail || 'Failed', data.success ? 'success' : 'error');
             if (data.success) document.getElementById('medLeaveModal').classList.remove('active');
         }

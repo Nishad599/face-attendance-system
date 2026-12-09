@@ -634,7 +634,8 @@
             document.getElementById('calDetail').style.display = 'none';
 
             const s = d.summary || {};
-            const colour = s.rate < 75 ? 'var(--status-bad-solid)' : (s.rate < 85 ? 'var(--status-warn-solid)' : 'var(--status-ok-solid)');
+            const min = s.minimum || 75;
+            const colour = s.rate < min ? 'var(--status-bad-solid)' : (s.rate < min + 10 ? 'var(--status-warn-solid)' : 'var(--status-ok-solid)');
             const bits = [s.present + ' present', s.absent + ' absent'];
             if (s.leave) bits.push(s.leave + ' on approved leave');
             bits.push(s.working_days + ' working days');
@@ -801,7 +802,7 @@
                 }
                 empty.style.display = 'none'; table.style.display = '';
                 document.getElementById('subjectRows').innerHTML = rows.map(function (s) {
-                    const colour = s.at_risk ? 'var(--status-bad-solid)' : (s.rate < 85 ? 'var(--status-warn-solid)' : 'var(--status-ok-solid)');
+                    const colour = s.at_risk ? 'var(--status-bad-solid)' : (s.rate < (s.min_attendance || 75) + 10 ? 'var(--status-warn-solid)' : 'var(--status-ok-solid)');
                     const flag = s.at_risk
                         ? ' <span class="app-badge app-badge-danger">below ' +
                           s.min_attendance + '%</span>' : '';

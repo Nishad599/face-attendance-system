@@ -149,7 +149,7 @@ Tabs: Mark Attendance · Analytics · Face Requests · Detail Requests · Grieva
 
 ### Records
 - **Locked days:** a day locks after `lock_days` (default 7). Teachers editing a locked day raise a correction request that an admin approves (nobody approves their own); admins edit a locked day directly but must give a reason (the teacher page asks for it). A dispute on a locked day becomes a correction when a teacher approves it; an admin's approval marks the day directly (audited). Future dates are refused
-- **Medical leave:** teachers record it (optional certificate number); those days leave the working-day count, except days the student fully attended (a present day stays present; a partly attended leave day is excused). Cancelling is API-only for now (`POST /api/teacher/medical-leave/{id}/cancel`, by the recording teacher or an institute admin)
+- **Medical leave:** teachers record it (optional certificate number); those days leave the working-day count, except days the student fully attended (a present day stays present; a partly attended leave day is excused). To cancel, open **Medical** on the student again: recorded leave is listed with a Cancel button (the recording teacher or an institute admin)
 - **Settings** (`/settings`): each institute admin sets lock days (0–90) and the minimum attendance % (1–100, default 75)
 
 ### What changed in percentages
