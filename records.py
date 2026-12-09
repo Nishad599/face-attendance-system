@@ -51,7 +51,7 @@ def apply_marks(cur, course_id: int, day: str, session_type: Optional[str],
                     (sid, day)).fetchone()
             if exists:
                 continue
-            subject_id = timetable.subject_for_slot(cur.connection, course_id, day, session_type)
+            subject_id = timetable.subject_for_slot(cur, course_id, day, session_type)
             cur.execute(
                 "INSERT INTO attendance (student_id, date, time_in, status, is_manual, "
                 "manual_reason, session_type, course_id, subject_id) "

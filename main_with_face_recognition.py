@@ -5571,7 +5571,8 @@ async def mark_manual_session_attendance_api(data: dict = Body(...), session: Di
             "status": "present",
             "session_type": slot,
             "student_ids": [student_id],
-            "reason": data.get("reason") or "Manual mark",
+            "reason": data.get("reason") or "",
+            "default_reason": "Manual mark",
         }, session)
     except HTTPException:
         raise
@@ -5672,7 +5673,8 @@ async def bulk_mark_attendance_api(data: dict = Body(...),
         status = (data.get("status") or "present").strip().lower()
         session_type = data.get("session_type") or None
         student_ids = data.get("student_ids") or None
-        reason = (data.get("reason") or "Bulk marked").strip()
+        given_reason = (data.get("reason") or "").strip()   # what the caller actually said
+        reason = given_reason or data.get("default_reason") or "Bulk marked"
 
         if not course_id or not the_date:
             return {"success": False, "message": "course_id and date are required"}
@@ -5694,7 +5696,7 @@ async def bulk_mark_attendance_api(data: dict = Body(...),
             if session.get("user_type") == "teacher":
                 raise HTTPException(status_code=409,
                                     detail="This day is locked. Send a correction request.")
-            if not (data.get("reason") or "").strip():
+            if not given_reason:
                 raise HTTPException(status_code=400,
                                     detail="A reason is required to change a locked day")
 
@@ -5879,6 +5881,8 @@ async def act_on_grievances(data: dict = Body(...),
         processed = 0
         marked = 0
         blocked = []        # requests naming a Sunday/holiday, left pending
+        marked_ids = []
+        corrections = []    # (grievance id, correction id, student id)
         sent = 0            # locked days, forwarded to the admin as corrections
 
         for gid in ids:
@@ -5912,6 +5916,7 @@ async def act_on_grievances(data: dict = Body(...),
                     cur.execute("UPDATE grievances SET review_note = ? WHERE id = ?",
                                 (f"Sent to admin as correction #{cid}", gid))
                     sent += 1
+                    corrections.append((gid, cid, student_db_id))
                     continue
                 if session_type:
                     exists = cur.execute(
@@ -5935,6 +5940,7 @@ async def act_on_grievances(data: dict = Body(...),
                          "Grievance approved", session_type, course_id, subject_id),
                     )
                     marked += 1
+                    marked_ids.append(student_db_id)
 
             cur.execute(
                 "UPDATE grievances SET status = ?, reviewed_by = ?, reviewed_at = CURRENT_TIMESTAMP, "
@@ -5945,7 +5951,8 @@ async def act_on_grievances(data: dict = Body(...),
 
         attendance_system.conn.commit()
         audit(session, "grievance_action", target=f"{processed} request(s)",
-              details=f"action={action} marked_present={marked}")
+              details=(f"action={action} marked_present={marked} students={marked_ids} "
+                      f"corrections={[{'correction': c, 'grievance': g, 'student': st} for g, c, st in corrections]}"))
         msg = f"{new_status.title()} {processed} request(s)"
         if action == "approve":
             msg += f" — {marked} student(s) marked present"

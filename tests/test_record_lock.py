@@ -141,3 +141,49 @@ def test_kiosk_path_unaffected():
     i = main.find('@app.post("/api/detect_attendance_slots")')
     j = main.find("\n@app.", i + 10)
     assert "is_locked" not in main[i:j]
+
+
+def test_apply_marks_never_touches_cursor_connection():
+    # The Postgres cursor wrapper has no .connection attribute.
+    src = open(os.path.join(ROOT, "records.py"), encoding="utf-8").read()
+    assert ".connection" not in src
+
+
+@needs_app
+class TestFixRound1:
+    @pytest.fixture(autouse=True)
+    def _restore(self):
+        original = _app.attendance_system.conn
+        yield
+        _app.attendance_system.conn = original
+
+    def test_manual_session_cannot_skip_admin_reason(self, db, two_institutes):
+        _app.attendance_system.conn = db
+        sid = two_institutes["students"]["NG001"]
+        old = _working_day(30).isoformat()
+        loop = asyncio.new_event_loop()
+        body = {"student_id": sid, "date": old}
+        with pytest.raises(_app.HTTPException) as e:
+            loop.run_until_complete(_app.mark_manual_session_attendance_api(dict(body), session_for("admin", 1)))
+        assert e.value.status_code == 400
+        r = loop.run_until_complete(_app.mark_manual_session_attendance_api(
+            {**body, "reason": "Outage"}, session_for("admin", 1)))
+        assert r["success"]
+
+    def test_grievance_audit_lists_student_ids_and_corrections(self, db, two_institutes):
+        _app.attendance_system.conn = db
+        sid = two_institutes["students"]["NG001"]
+        loop = asyncio.new_event_loop()
+        old, new = _working_day(30).isoformat(), _working_day(1).isoformat()
+        for d in (old, new):
+            db.execute("INSERT INTO grievances (student_id, course_id, date, reason, status) "
+                       "VALUES (?, 1, ?, 'there', 'pending')", (sid, d))
+        db.commit()
+        ids = [r[0] for r in db.execute("SELECT id FROM grievances ORDER BY id")]
+        loop.run_until_complete(_app.act_on_grievances(
+            {"ids": ids, "action": "approve"}, session_for("admin", 1)))
+        details = db.execute(
+            "SELECT details FROM audit_log WHERE action = 'grievance_action'").fetchone()[0]
+        cid = db.execute("SELECT id FROM correction_requests").fetchone()[0]
+        assert f"students=[{sid}]" in details
+        assert f"'correction': {cid}" in details
