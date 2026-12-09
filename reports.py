@@ -137,9 +137,26 @@ def min_attendance_pct(cur, course_id):
     return float(row[0]) if row and row[0] is not None else 75.0
 
 
+def _slot_types(cur, student_db_id):
+    """Configured slot names for the student's batch (same fallback as
+    slots_per_day); the default four if nothing is configured."""
+    cur.execute("SELECT course_id FROM students WHERE id = ?", (student_db_id,))
+    row = cur.fetchone()
+    for where, args in (("course_id = ?", (row[0] if row else None,)),
+                        ("course_id IS NULL", ())):
+        cur.execute("SELECT session_type FROM session_configs WHERE is_active = 1 AND "
+                    + where, args)
+        names = {r[0] for r in cur.fetchall()}
+        if names:
+            return names
+    return {"morning_1", "morning_2", "afternoon_1", "afternoon_2"}
+
+
 def _slot_credits(cur, student_db_id, start, end, slots):
-    """{date: slots credited}. A whole-day mark (NULL session_type) is every
-    slot; otherwise distinct slot types, never more than a day's slots."""
+    """{date: slots credited}. A whole-day mark is every slot: NULL, or any
+    session_type outside the batch's slot set (old rows default to the bare
+    'morning'). Otherwise distinct slot types, never more than a day's slots."""
+    known = {t.strip().lower() for t in _slot_types(cur, student_db_id)}
     cur.execute(
         "SELECT date, session_type FROM attendance "
         "WHERE student_id = ? AND date >= ? AND date <= ?",
@@ -151,7 +168,8 @@ def _slot_credits(cur, student_db_id, start, end, slots):
             d = datetime.strptime(str(row[0])[:10], "%Y-%m-%d").date()
         except (ValueError, TypeError):
             continue
-        by_date.setdefault(d, set()).add((row[1] or "").strip().lower())
+        st = (row[1] or "").strip().lower()
+        by_date.setdefault(d, set()).add(st if st in known else "")
     return {d: slots if "" in sts else min(slots, len(sts))
             for d, sts in by_date.items()}
 
@@ -469,8 +487,7 @@ def student_report_email(rep):
     table = mailer.stat_table([
         ("Batch", rep["batch"]),
         ("Period", rep["period"]),
-        ("Days present", rep["present_days"]),
-        ("Days absent", rep["absent_days"]),
+        ("Slots attended", f'{rep["slots_attended"]} of {rep["slots_expected"]}'),
         ("Working days", rep["working_days"]),
     ])
 
@@ -574,8 +591,7 @@ def low_attendance_alert_email(rep):
     table = mailer.stat_table([
         ("Batch", rep["batch"]),
         ("Period", rep["period"]),
-        ("Days present", rep["present_days"]),
-        ("Days absent", rep["absent_days"]),
+        ("Slots attended", f'{rep["slots_attended"]} of {rep["slots_expected"]}'),
         ("Working days so far", rep["working_days"]),
         ("Approved leave (not counted)", rep["leave_days"]),
         ("Working days remaining", remaining),

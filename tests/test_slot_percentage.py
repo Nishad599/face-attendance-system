@@ -84,3 +84,10 @@ def test_min_attendance_pct_reads_institute(seeded, db, patched_db):
     db.execute("UPDATE courses SET institute_id = 9 WHERE id = 1")
     db.commit()
     assert reports.min_attendance_pct(cur, 1) == 80.0
+
+
+def test_legacy_and_unknown_session_types_are_whole_day(seeded, db, patched_db):
+    sid, d = seeded["ids"]["C"], seeded["work_days"][0]
+    _mark(db, sid, d, "morning")          # old-schema default
+    _mark(db, sid, d, "morning_1")
+    assert _figs(db, sid, seeded)["per_day"][d] == 4
