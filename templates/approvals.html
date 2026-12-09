@@ -287,6 +287,18 @@
             </div>
         </section>
 
+        <section class="ap-q" id="q-corrections">
+            <div class="ap-q-head">
+                <h2>Corrections to locked days <span class="n" id="nCorrections">—</span></h2>
+                <div class="ap-bulk" id="bulkCorrections"></div>
+            </div>
+            <p class="ap-sub">A teacher asks to change attendance after the lock window.
+                Approving applies the change.</p>
+            <div class="ap-scroll" id="rowsCorrections">
+                <div class="ap-empty">Loading…</div>
+            </div>
+        </section>
+
         <section class="ap-q" id="q-face">
             <div class="ap-q-head">
                 <h2>Face registrations <span class="n" id="nFace">—</span></h2>
@@ -358,6 +370,12 @@
                 cols: ['Roll No', 'Student', 'Batch', 'Date', 'Session', 'Reason', 'Action'],
                 empty: 'No disputes waiting.'
             },
+            corrections: {
+                list: '/api/corrections?status=pending', act: '/api/corrections',
+                key: 'corrections', rows: 'rowsCorrections', bulk: 'bulkCorrections', count: 'nCorrections',
+                cols: ['Students', 'Batch', 'Date', 'Change', 'Reason', 'Action'],
+                empty: 'No corrections waiting.'
+            },
             face: {
                 list: '/api/teacher/face-requests?status=pending', act: '/api/teacher/face-requests/action',
                 key: 'requests', rows: 'rowsFace', bulk: 'bulkFace', count: 'nFace',
@@ -413,7 +431,38 @@
             return '';
         }
 
+        function drawCorrection(r) {
+            const act = r.can_act ? '<div class="ap-actions">' +
+                '<button class="app-btn app-btn-success app-btn-sm" onclick="decideCorrection(' + r.id + ',\'approve\')">Approve</button>' +
+                '<button class="app-btn app-btn-danger app-btn-sm" onclick="decideCorrection(' + r.id + ',\'reject\')">Reject</button></div>'
+                : '<span class="muted">Waiting for an admin</span>';
+            return '<tr><td></td><td>' + esc((r.students || []).join(', ')) + '</td>' +
+                '<td><span class="app-badge app-badge-info">' + esc(r.batch) + '</span></td>' +
+                '<td><span class="num">' + esc(r.date) + '</span><div class="ap-when">' +
+                esc(slotLabel(r.session_type)) + '</div></td>' +
+                '<td>Mark ' + esc(r.status_to) + '</td><td>' + esc(r.reason || '—') + '</td>' +
+                '<td>' + act + '</td></tr>';
+        }
+
+        async function decideCorrection(id, action) {
+            let note = null;
+            if (action === 'reject') note = prompt('Reason for rejecting (optional):') || null;
+            else if (!confirm('Approve this correction? It changes the attendance record.')) return;
+            try {
+                const res = await fetch('/api/corrections/' + id + '/action', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ action: action, note: note })
+                });
+                const d = await res.json();
+                toast(res.ok ? 'Done' : (d.detail || 'Failed'), res.ok ? 'success' : 'error');
+                if (res.ok) { loadQueue('corrections'); loadSummary(); }
+            } catch (e) {
+                toast('Connection failed', 'error');
+            }
+        }
+
         function drawRow(kind, r) {
+            if (kind === 'corrections') return drawCorrection(r);
             const common = checkCell(kind, r.id) +
                 '<td><strong class="num">' + esc(r.roll_no) + '</strong></td>' +
                 '<td>' + esc(r.student_name) + '</td>' +
@@ -461,7 +510,9 @@
             const box = document.getElementById(q.rows);
             try {
                 const d = await (await fetch(q.list)).json();
-                const rows = d[q.key] || [];
+                const rows = (d[q.key] || []).map(function (r) {
+                    return kind === 'corrections' ? Object.assign({ can_act: d.can_act }, r) : r;
+                });
                 document.getElementById(q.count).textContent = rows.length;
                 document.getElementById(q.count).className = 'n' + (rows.length ? ' has' : '');
                 document.getElementById(q.bulk).style.display = rows.length ? 'flex' : 'none';
@@ -525,6 +576,7 @@
                 const pills = [
                     ['#q-leave', 'Leave', c.leave, c.leave_urgent],
                     ['#q-grievances', 'Disputes', c.grievances, 0],
+                    ['#q-corrections', 'Corrections', c.corrections, 0],
                     ['#q-face', 'Face', c.face_requests, 0],
                     ['#q-profile', 'Details', c.profile_requests, 0],
                 ];

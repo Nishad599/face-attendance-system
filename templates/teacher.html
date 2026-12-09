@@ -696,7 +696,20 @@
                 body: JSON.stringify({ course_id: cid, date, status, session_type, student_ids })
             });
             const data = await res.json();
-            toast(data.message || (data.success ? 'Done' : 'Failed'), data.success ? 'success' : 'error');
+            if (res.status === 409) {
+                // The day is locked: a teacher can only ask an admin to change it.
+                const why = prompt('This day is locked. Request a correction — reason for the change:');
+                if (!why || !why.trim()) return;
+                const cr = await fetch('/api/corrections', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ course_id: cid, date, status, session_type, reason: why.trim(),
+                        student_ids: student_ids || Array.from(document.querySelectorAll('.rowchk')).map(c => parseInt(c.value)) })
+                });
+                const cd = await cr.json();
+                toast(cr.ok ? 'Correction request sent to an admin' : (cd.detail || 'Failed'), cr.ok ? 'success' : 'error');
+                return;
+            }
+            toast(data.message || data.detail || (data.success ? 'Done' : 'Failed'), data.success ? 'success' : 'error');
             if (data.success) loadRoster();
         }
 

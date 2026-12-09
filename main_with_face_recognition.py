@@ -5969,6 +5969,123 @@ async def act_on_grievances(data: dict = Body(...),
         return {"success": False, "message": str(e)}
 
 
+@app.post("/api/corrections")
+async def create_correction_api(data: dict = Body(...),
+                                session: Dict[str, Any] = Depends(require_teacher_or_admin)):
+    """Ask an admin to change attendance on a locked day."""
+    course_id = data.get("course_id")
+    reason = (data.get("reason") or "").strip()
+    status = (data.get("status") or "").strip().lower()
+    session_type = data.get("session_type") or None
+    if not course_id:
+        raise HTTPException(status_code=400, detail="course_id is required")
+    assert_course_allowed(session, course_id)
+    try:
+        day = date.fromisoformat((data.get("date") or "").strip())
+    except ValueError:
+        raise HTTPException(status_code=400, detail="date must be YYYY-MM-DD")
+    if status not in ("present", "absent"):
+        raise HTTPException(status_code=400, detail="status must be 'present' or 'absent'")
+    if session_type and session_type not in SESSION_SLOT_TYPES:
+        raise HTTPException(status_code=400, detail=f"Unknown session '{session_type}'")
+    if not reason:
+        raise HTTPException(status_code=400, detail="A reason is required")
+    cur = attendance_system.conn.cursor()
+    if not records.is_locked(cur, course_id, day, records.today_ist()):
+        raise HTTPException(status_code=400,
+                            detail="This day is not locked; mark attendance directly")
+    wanted = [int(x) for x in (data.get("student_ids") or [])]
+    ok = []
+    if wanted:
+        marks = ",".join("?" * len(wanted))
+        ok = [r[0] for r in cur.execute(
+            f"SELECT id FROM students WHERE course_id = ? AND id IN ({marks})",
+            [course_id, *wanted]).fetchall()]
+    if not ok:
+        raise HTTPException(status_code=400, detail="No matching students in this batch")
+    cid = records.create_correction(cur, course_id, day.isoformat(), session_type, ok,
+                                    status, reason, session.get("user_info", {}).get("id"))
+    attendance_system.conn.commit()
+    audit(session, "correction_request", target=f"correction #{cid}", course_id=course_id,
+          details=f"date={day} status={status} session={session_type or 'whole day'} students={ok}")
+    return {"id": cid}
+
+
+@app.get("/api/corrections")
+async def list_corrections_api(status: str = "pending",
+                               session: Dict[str, Any] = Depends(require_teacher_or_admin)):
+    """Teacher: own requests. Admin: their institute's. Superadmin: all."""
+    conn = attendance_system.conn
+    allowed = teacher_allowed_course_ids(session)
+    is_teacher = session.get("user_type") == "teacher"
+    me = session.get("user_info", {}).get("id")
+    out = []
+    for r in conn.execute(
+            "SELECT r.id, r.course_id, c.name, r.date, r.session_type, r.student_ids, "
+            "r.status_to, r.reason, r.requested_by, r.grievance_id, r.created_at "
+            "FROM correction_requests r LEFT JOIN courses c ON c.id = r.course_id "
+            "WHERE r.status = ? ORDER BY r.created_at DESC", (status,)).fetchall():
+        if (allowed is not None and r[1] not in allowed) or (is_teacher and r[8] != me):
+            continue
+        ids = json.loads(r[5] or "[]")
+        marks = ",".join("?" * len(ids))
+        students = [x[0] for x in conn.execute(
+            f"SELECT name FROM students WHERE id IN ({marks})", ids).fetchall()] if ids else []
+        out.append({"id": r[0], "course_id": r[1], "batch": r[2] or "—", "date": r[3],
+                    "session_type": r[4], "students": students, "status_to": r[6],
+                    "reason": r[7], "requested_by": r[8], "grievance_id": r[9],
+                    "created_at": r[10]})
+    return {"success": True, "corrections": out, "count": len(out),
+            "can_act": not is_teacher}
+
+
+@app.post("/api/corrections/{correction_id}/action")
+async def correction_action_api(correction_id: int, data: dict = Body(...),
+                                session: Dict[str, Any] = Depends(require_admin_access)):
+    """Approve (applies the marks) or reject a correction request."""
+    action = (data.get("action") or "").strip().lower()
+    note = (data.get("note") or "").strip() or None
+    if action not in ("approve", "reject"):
+        raise HTTPException(status_code=400, detail="action must be 'approve' or 'reject'")
+    conn = attendance_system.conn
+    cur = conn.cursor()
+    row = cur.execute(
+        "SELECT course_id, date, session_type, student_ids, status_to, reason, requested_by, "
+        "grievance_id, status FROM correction_requests WHERE id = ?", (correction_id,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Correction not found")
+    course_id, day, session_type, ids, status_to, reason, requested_by, gid, status = row
+    assert_course_allowed(session, course_id)
+    me = session.get("user_info", {}).get("id")
+    if requested_by == me:
+        raise HTTPException(status_code=403, detail="You cannot decide your own request")
+    if status != "pending":
+        raise HTTPException(status_code=409, detail="Already decided")
+    new_status = "approved" if action == "approve" else "rejected"
+    student_ids = json.loads(ids)
+    try:
+        changed = []
+        if action == "approve":
+            changed = records.apply_marks(cur, course_id, day, session_type, student_ids,
+                                          status_to, reason)
+        cur.execute("UPDATE correction_requests SET status = ?, reviewed_by = ?, "
+                    "reviewed_at = CURRENT_TIMESTAMP, review_note = ? WHERE id = ?",
+                    (new_status, me, note, correction_id))
+        if gid:
+            cur.execute("UPDATE grievances SET status = ?, reviewed_by = ?, "
+                        "reviewed_at = CURRENT_TIMESTAMP, review_note = ? WHERE id = ?",
+                        (new_status, me, note, gid))
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    audit(session, "correction_action", target=f"correction #{correction_id}",
+          course_id=course_id,
+          details=f"correction={correction_id} action={action} students={student_ids} "
+                  f"changed={changed}")
+    return {"success": True, "status": new_status, "changed": len(changed)}
+
+
 @app.post("/api/terminal/manual-request")
 async def terminal_manual_request(data: dict = Body(...),
                                   session: Dict[str, Any] = Depends(require_terminal)):
@@ -7045,6 +7162,9 @@ async def approvals_summary(session: Dict[str, Any] = Depends(require_teacher_or
             "grievances": pending("grievances"),
             "face_requests": pending("face_registration_requests"),
             "profile_requests": pending("profile_change_requests"),
+            # Only admins decide corrections; a teacher's own requests aren't theirs to action.
+            "corrections": (0 if session.get("user_type") == "teacher"
+                            else pending("correction_requests")),
         }
 
         # Leave that starts within two days cannot wait for the next login.
@@ -7058,7 +7178,8 @@ async def approvals_summary(session: Dict[str, Any] = Depends(require_teacher_or
             counts["leave_urgent"] = 0
 
         counts["total"] = (counts["leave"] + counts["grievances"]
-                           + counts["face_requests"] + counts["profile_requests"])
+                           + counts["face_requests"] + counts["profile_requests"]
+                           + counts["corrections"])
         return {"success": True, "counts": counts}
     except Exception as e:
         return {"success": False, "message": str(e), "counts": {"total": 0}}

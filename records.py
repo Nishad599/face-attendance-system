@@ -82,6 +82,11 @@ def apply_marks(cur, course_id: int, day: str, session_type: Optional[str],
 
 def create_correction(cur, course_id, day, session_type, student_ids, status_to,
                       reason, requested_by, grievance_id=None) -> int:
+    if grievance_id is not None:  # re-approving a grievance must not queue a twin
+        row = cur.execute("SELECT id FROM correction_requests WHERE grievance_id = ? "
+                          "AND status = 'pending'", (grievance_id,)).fetchone()
+        if row:
+            return row[0]
     cur.execute(
         "INSERT INTO correction_requests (course_id, date, session_type, student_ids, "
         "status_to, reason, requested_by, grievance_id, created_at) "
