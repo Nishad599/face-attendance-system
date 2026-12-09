@@ -179,5 +179,5 @@ class TestCalendarMatchesTheReportedRate:
 
         assert classify(db, sid, 1, day) == "half_day"
         rep = reports.student_monthly_report(sid, day.year, day.month)
-        assert rep["present_days"] == 0.5
+        assert rep["present_days"] == 0.2  # 1 of 4 slots (Task 3 moves the calendar to slots too)
         assert rep["partial_days"] == 1

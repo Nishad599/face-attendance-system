@@ -78,7 +78,8 @@ class TestDayCredit:
         assert reports.day_credit([]) == 1.0
 
 
-class TestHalfDayIsOptIn:
+class TestSlotRuleReplacesHalfDay:
+    """Half-day no longer changes the rate: every report uses slots (4 by default)."""
 
     def _mark(self, db, sid, day, session_type):
         db.execute(
@@ -88,105 +89,40 @@ class TestHalfDayIsOptIn:
         )
         db.commit()
 
-    def test_off_by_default_so_existing_batches_are_unchanged(self, seeded, db, patched_db):
-        """The critical backward-compatibility guarantee: a batch that has not
-        opted in must score exactly as it did before the feature existed."""
+    def test_whole_day_student_is_100(self, seeded, db, patched_db):
         today = date.today()
         rep = reports.student_monthly_report(seeded["ids"]["A"], today.year, today.month)
-        assert rep["rate"] == 100.0, "student A is present every working day"
-        assert rep["half_day"] is False
+        assert rep["rate"] == 100.0
+        assert "half_day" not in rep
 
-    def test_morning_only_scores_full_day_when_disabled(self, seeded, db, patched_db):
-        sid = seeded["ids"]["C"]                      # no attendance at all
-        day = seeded["work_days"][0]
-        self._mark(db, sid, day, "morning_1")
-
-        rep = reports.student_monthly_report(sid, day.year, day.month)
-        assert rep["present_days"] == 1.0
-
-    def test_morning_only_scores_half_when_enabled(self, seeded, db, patched_db):
+    def test_one_slot_is_a_quarter_day(self, seeded, db, patched_db):
         sid = seeded["ids"]["C"]
         day = seeded["work_days"][0]
         self._mark(db, sid, day, "morning_1")
-        db.execute("UPDATE courses SET half_day_enabled = 1 WHERE id = 1")
-        db.commit()
-
         rep = reports.student_monthly_report(sid, day.year, day.month)
-        assert rep["present_days"] == 0.5
-        assert rep["half_day"] is True
+        assert rep["present_days"] == 0.2          # 1 slot / 4, 1 dp
+        assert rep["slots_attended"] == 1
 
-    def test_both_halves_score_a_full_day(self, seeded, db, patched_db):
+    def test_half_day_flag_does_not_change_the_rate(self, seeded, db, patched_db):
         sid = seeded["ids"]["C"]
         day = seeded["work_days"][0]
         self._mark(db, sid, day, "morning_1")
-        self._mark(db, sid, day, "afternoon_1")
+        before = reports.student_monthly_report(sid, day.year, day.month)["rate"]
         db.execute("UPDATE courses SET half_day_enabled = 1 WHERE id = 1")
         db.commit()
-
-        rep = reports.student_monthly_report(sid, day.year, day.month)
-        assert rep["present_days"] == 1.0
+        assert reports.student_monthly_report(sid, day.year, day.month)["rate"] == before
 
     def test_partial_days_are_reported_separately(self, seeded, db, patched_db):
-        """A half day is neither present nor absent — the student should be
-        able to see which days they only half-attended."""
         sid = seeded["ids"]["C"]
-        # Two consecutive days from the same month, so the assertion does not
-        # depend on which side of a month boundary today happens to fall.
         d1, d2 = same_month_pair(seeded["work_days"])
         self._mark(db, sid, d1, "morning_1")
         self._mark(db, sid, d2, "afternoon_2")
-        db.execute("UPDATE courses SET half_day_enabled = 1 WHERE id = 1")
-        db.commit()
-
         rep = reports.student_monthly_report(sid, d1.year, d1.month)
         assert rep["partial_days"] == 2
-        assert len(rep["partial_dates"]) == 2
-        # those two days are not counted as absences
         assert d1.strftime("%d %b (%a)") not in rep["absent_dates"]
 
-    def test_rate_uses_fractional_credit(self, seeded, db, patched_db):
-        """Two half days out of N working days must read as 1/N, not 2/N."""
+    def test_cumulative_report_uses_slots(self, seeded, db, patched_db):
         sid = seeded["ids"]["C"]
-        d1, d2 = same_month_pair(seeded["work_days"])
-        self._mark(db, sid, d1, "morning_1")
-        self._mark(db, sid, d2, "morning_1")
-        db.execute("UPDATE courses SET half_day_enabled = 1 WHERE id = 1")
-        db.commit()
-
-        rep = reports.student_monthly_report(sid, d1.year, d1.month)
-        assert rep["present_days"] == 1.0
-        expected = round(1.0 / rep["working_days"] * 100, 1)
-        assert rep["rate"] == expected
-
-    def test_missing_column_is_tolerated(self, seeded, db, patched_db):
-        """A database that has not run migrate_phase6 must still report."""
-        # SQLite cannot drop a column on old versions; simulate by querying a
-        # course id that does not exist, which exercises the same guard.
-        assert reports._half_day_enabled(db.cursor(), 99999) is False
-        assert reports._half_day_enabled(db.cursor(), None) is False
-
-
-class TestHalfDayFlowsThroughReports:
-
-    def test_teacher_report_uses_half_days(self, seeded, db, patched_db):
-        db.execute("UPDATE courses SET half_day_enabled = 1 WHERE id = 1")
-        # student A is present every day, whole-day rows (session_type NULL in
-        # the fixture) -> still 100%
-        db.commit()
-        today = date.today()
-        rep = reports.teacher_monthly_report(1, today.year, today.month)
-        a = next(r for r in rep["students"] if r["roll_no"] == "T001")
-        assert a["rate"] == 100.0
-
-    def test_cumulative_report_uses_half_days(self, seeded, db, patched_db):
-        sid = seeded["ids"]["C"]
-        db.execute(
-            "INSERT INTO attendance (student_id, date, time_in, status, session_type, course_id) "
-            "VALUES (?, ?, '09:00:00', 'present', 'morning_1', 1)",
-            (sid, seeded["work_days"][0].strftime("%Y-%m-%d")),
-        )
-        db.execute("UPDATE courses SET half_day_enabled = 1 WHERE id = 1")
-        db.commit()
-
+        self._mark(db, sid, seeded["work_days"][0], "morning_1")
         rep = reports.student_cumulative_report(sid)
-        assert rep["present_days"] == 0.5
+        assert rep["slots_attended"] == 1

@@ -116,21 +116,30 @@ def day_credit(session_types, half_day=True):
     return min(1.0, 0.5 * len(halves))
 
 
-def _half_day_enabled(cur, course_id):
-    """Whether this batch counts half days. Opt-in per batch: switching it on
-    changes every percentage the batch has ever shown."""
-    if not course_id:
-        return False
-    try:
-        cur.execute("SELECT half_day_enabled FROM courses WHERE id = ?", (course_id,))
-        row = cur.fetchone()
-        return bool(row and row[0])
-    except Exception:
-        return False        # pre-migrate_phase6 database
+def slots_per_day(cur, course_id):
+    """Attendance slots in a day for this batch: its own active session_configs,
+    else the institute default rows (course_id NULL), else 4."""
+    for where, args in (("course_id = ?", (course_id,)), ("course_id IS NULL", ())):
+        cur.execute("SELECT COUNT(*) FROM session_configs WHERE is_active = 1 AND "
+                    + where, args)
+        n = cur.fetchone()[0]
+        if n:
+            return n
+    return 4
 
 
-def _present_credits(cur, student_db_id, start, end, half_day):
-    """{date: credit} for every date the student has attendance on."""
+def min_attendance_pct(cur, course_id):
+    """The institute's minimum attendance percentage, else 75."""
+    cur.execute("SELECT i.min_attendance_pct FROM courses c "
+                "JOIN institutes i ON i.id = c.institute_id WHERE c.id = ?",
+                (course_id,))
+    row = cur.fetchone()
+    return float(row[0]) if row and row[0] is not None else 75.0
+
+
+def _slot_credits(cur, student_db_id, start, end, slots):
+    """{date: slots credited}. A whole-day mark (NULL session_type) is every
+    slot; otherwise distinct slot types, never more than a day's slots."""
     cur.execute(
         "SELECT date, session_type FROM attendance "
         "WHERE student_id = ? AND date >= ? AND date <= ?",
@@ -142,8 +151,9 @@ def _present_credits(cur, student_db_id, start, end, half_day):
             d = datetime.strptime(str(row[0])[:10], "%Y-%m-%d").date()
         except (ValueError, TypeError):
             continue
-        by_date.setdefault(d, []).append(row[1])
-    return {d: day_credit(sts, half_day) for d, sts in by_date.items()}
+        by_date.setdefault(d, set()).add((row[1] or "").strip().lower())
+    return {d: slots if "" in sts else min(slots, len(sts))
+            for d, sts in by_date.items()}
 
 
 def _approved_leave_dates(cur, student_db_id, start, end):
@@ -179,34 +189,34 @@ def _approved_leave_dates(cur, student_db_id, start, end):
 
 
 def _student_figures(cur, student_db_id, period_start, period_end, holidays,
-                     joining_date, half_day=False):
-    """Present/absent/working-day figures for one student over a period.
+                     joining_date, slots):
+    """Slot-based figures for one student over a period.
 
-    Shared by the monthly, cumulative and institute reports so they cannot
-    drift apart. Excludes days before the student joined and days covered by
-    an approved leave request. With half_day on, a day can be credited 0.5.
+    Shared by every report so they cannot drift apart. Excludes days before the
+    student joined and days covered by approved leave. rate = slots attended /
+    slots expected (working days x slots per day).
     """
     start = _effective_start(period_start, joining_date)
     work = _working_days(start, period_end, holidays)
     leave = _approved_leave_dates(cur, student_db_id, start, period_end)
     work = [d for d in work if d not in leave]
-    credits = _present_credits(cur, student_db_id, start, period_end, half_day)
+    credits = _slot_credits(cur, student_db_id, start, period_end, slots)
 
-    credited = sum(credits.get(d, 0.0) for d in work)
-    # "Absent" means no credit at all; a half day is listed separately so a
-    # student can see the difference between missing a day and missing a half.
-    absent_days = [d for d in work if credits.get(d, 0.0) <= 0]
-    partial_days = [d for d in work if 0 < credits.get(d, 0.0) < 1]
-
+    per_day = {d: credits.get(d, 0) for d in work}
+    attended = sum(per_day.values())
+    expected = len(work) * slots
     return {
         "start": start,
         "end": period_end,
-        "present_days": round(credited, 1),
-        "absent_days": absent_days,
-        "partial_days": partial_days,
         "working": work,
         "leave_days": len(leave),
-        "rate": round(credited / len(work) * 100, 1) if work else 0.0,
+        "slots_attended": attended,
+        "slots_expected": expected,
+        "per_day": per_day,
+        "absent_days": [d for d in work if per_day[d] == 0],
+        "partial_days": [d for d in work if 0 < per_day[d] < slots],
+        "present_days": round(attended / slots, 1),
+        "rate": round(attended / expected * 100, 1) if expected else 0.0,
     }
 
 
@@ -230,11 +240,11 @@ def student_monthly_report(student_db_id: int, year: int, month: int):
 
     start, end = month_bounds(year, month)
     holidays = _holiday_dates(cur, row[4])
-    half_day = _half_day_enabled(cur, row[4])
+    slots = slots_per_day(cur, row[4])
     # _student_figures skips days before the student joined (a mid-month joiner
     # must not look absent for days they weren't enrolled) and days covered by
     # approved leave. Matches how analytics_manager computes rates.
-    fig = _student_figures(cur, student_db_id, start, end, holidays, row[6], half_day)
+    fig = _student_figures(cur, student_db_id, start, end, holidays, row[6], slots)
 
     conn.close()
     return {
@@ -249,7 +259,8 @@ def student_monthly_report(student_db_id: int, year: int, month: int):
         "present_days": fig["present_days"],
         "absent_days": len(fig["absent_days"]),
         "partial_days": len(fig["partial_days"]),
-        "half_day": half_day,
+        "slots_attended": fig["slots_attended"],
+        "slots_expected": fig["slots_expected"],
         "working_days": len(fig["working"]),
         "leave_days": fig["leave_days"],
         "rate": fig["rate"],
@@ -277,10 +288,10 @@ def teacher_monthly_report(course_id: int, year: int, month: int, at_risk_thresh
     )
     students = cur.fetchall()
 
-    half_day = _half_day_enabled(cur, course_id)
+    slots = slots_per_day(cur, course_id)
     rows, rate_sum, counted = [], 0.0, 0
     for sid, roll, name, joining in students:
-        fig = _student_figures(cur, sid, start, end, holidays, joining, half_day)
+        fig = _student_figures(cur, sid, start, end, holidays, joining, slots)
         # A student with no working days (all leave, or not joined yet) has
         # no rate; counting their 0% halved a 90% batch with two students.
         if fig["working"]:
@@ -291,6 +302,8 @@ def teacher_monthly_report(course_id: int, year: int, month: int, at_risk_thresh
                      "working_days": len(fig["working"]),
                      "leave_days": fig["leave_days"],
                      "partial_days": len(fig["partial_days"]),
+                     "slots_attended": fig["slots_attended"],
+                     "slots_expected": fig["slots_expected"],
                      "rate": fig["rate"]})
 
     conn.close()
@@ -342,8 +355,8 @@ def student_cumulative_report(student_db_id: int, at_risk_threshold: float = 75.
         start = today.replace(month=1, day=1)
 
     holidays = _holiday_dates(cur, row[4])
-    half_day = _half_day_enabled(cur, row[4])
-    fig = _student_figures(cur, student_db_id, start, today, holidays, row[6], half_day)
+    slots = slots_per_day(cur, row[4])
+    fig = _student_figures(cur, student_db_id, start, today, holidays, row[6], slots)
 
     # How many of the remaining days must be attended to reach the threshold?
     # This is the number that actually changes behaviour.
@@ -378,6 +391,8 @@ def student_cumulative_report(student_db_id: int, at_risk_threshold: float = 75.
         "absent_days": len(fig["absent_days"]),
         "working_days": total_work,
         "leave_days": fig["leave_days"],
+        "slots_attended": fig["slots_attended"],
+        "slots_expected": fig["slots_expected"],
         "rate": fig["rate"],
         "remaining_days": remaining,
         "days_needed": needed,
