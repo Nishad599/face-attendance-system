@@ -207,12 +207,24 @@ def main():
         print("\n--- admin digest ---")
         today = date.today()
         recipients = admin_emails()
+        if args.threshold is not None:
+            digest_threshold = lambda scope: args.threshold
+        else:
+            def digest_threshold(scope):
+                cid = next(iter(scope), None) if scope else None
+                if cid is None and active_batches():
+                    cid = active_batches()[0][0]
+                conn = get_connection()
+                try:
+                    return reports.min_attendance_pct(conn.cursor(), cid) if cid else 75.0
+                finally:
+                    conn.close()
         if not recipients:
             print("  [skip] no admin account has a valid email address")
         for addr, scope in recipients:
             # Each admin gets their own institute only, never the platform's.
             rep = reports.institute_report(today.year, today.month,
-                                           args.threshold if args.threshold is not None else 75.0,
+                                           digest_threshold(scope),
                                            course_ids=scope)
             if args.dry_run:
                 print(f"  [dry] {addr}: {rep['batch_count']} batches, "

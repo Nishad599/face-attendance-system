@@ -151,3 +151,52 @@ def test_send_alerts_uses_institute_minimum(seeded, db, patched_db, monkeypatch,
     _middling_student(db, seeded)
     send_alerts.main()
     assert "t003@test.local" in capsys.readouterr().out
+
+
+def test_admin_digest_uses_institute_minimum(seeded, db, patched_db, monkeypatch):
+    import send_alerts
+    monkeypatch.setattr(send_alerts, "get_connection", reports.get_connection)
+    monkeypatch.setattr(sys, "argv", ["send_alerts.py", "--dry-run", "--admin-digest"])
+    _middling_student(db, seeded, minimum=80)
+    db.execute("INSERT INTO users (username, name, email, password_hash, role, is_active, "
+               "institute_id) VALUES ('adm', 'adm', 'adm@test.local', 'x', 'admin', 1, 1)")
+    db.commit()
+    seen = []
+    real = reports.institute_report
+    monkeypatch.setattr(reports, "institute_report",
+                        lambda y, m, thr, course_ids=None: seen.append(thr) or real(y, m, thr, course_ids))
+    send_alerts.main()
+    assert seen == [80.0]
+
+
+@pytest.fixture
+def old_batch(seeded, db):
+    """A batch 200 days old; student C attended only in the last two weeks."""
+    from datetime import timedelta
+    start = date.today() - timedelta(days=200)
+    db.execute("UPDATE courses SET start_date = ? WHERE id = 1", (start.isoformat(),))
+    db.execute("UPDATE students SET joining_date = ?", (start.isoformat(),))
+    db.execute("DELETE FROM attendance")
+    for d in seeded["work_days"]:
+        db.execute("INSERT INTO attendance (student_id, date, time_in, status, course_id) "
+                   "VALUES (?, ?, '09:00:00', 'present', 1)", (seeded["ids"]["C"], d.isoformat()))
+    db.commit()
+    sid = seeded["ids"]["C"]
+    assert _rate(sid) < 20          # the recent window alone would read ~100
+    return sid
+
+
+@needs_app
+def test_long_batch_rates_equal_student_page(seeded, db, patched_db, app_db, old_batch, monkeypatch):
+    import analytics_manager
+    monkeypatch.setattr(analytics_manager, "get_connection", reports.get_connection)
+    sid = old_batch
+    page = _app.attendance_system.get_student_attendance_data(sid)["stats"]["percentage"]
+    assert page == _rate(sid)
+
+    risk = analytics_manager.AnalyticsManager().get_at_risk_students(threshold=101, course_id=1)
+    assert next(s for s in risk["at_risk"] if s["student_id"] == "T003")["pct"] == page
+
+    res = app_db.run_until_complete(_app.teacher_batch_analytics(
+        1, session=session_for("superadmin")))
+    assert next(s for s in res["per_student"] if s["student_id"] == "T003")["rate"] == page

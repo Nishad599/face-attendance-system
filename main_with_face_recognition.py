@@ -771,26 +771,8 @@ async def frame_bytes_from(request: Request, model: "DetectionImage" = None) -> 
     return base64.b64decode(raw) if raw else b""
 
 def _student_figures_to_date(cursor, student_id, end_date):
-    """reports._student_figures for one student, course start -> end_date.
-
-    The period the weekly alert and cumulative report use, so every page
-    shows the same percentage as they do.
-    """
     import reports as _r
-    row = cursor.execute(
-        "SELECT s.course_id, s.joining_date, c.start_date FROM students s "
-        "LEFT JOIN courses c ON c.id = s.course_id WHERE s.id = ?", (student_id,)
-    ).fetchone() or (None, None, None)
-    try:
-        start = datetime.strptime(str(row[2])[:10], "%Y-%m-%d").date()
-    except (ValueError, TypeError):
-        start = date(2025, 1, 1)
-    holidays = _r._holiday_dates(cursor, row[0])
-    slots = _r.slots_per_day(cursor, row[0])
-    fig = _r._student_figures(cursor, student_id, start, end_date, holidays, row[1], slots)
-    fig["holidays"] = len(holidays)
-    fig["slots_per_day"] = slots
-    return fig
+    return _r.student_figures_to_date(cursor, student_id, end_date)
 
 
 class AttendanceSystem:
@@ -6860,7 +6842,7 @@ async def teacher_batch_analytics(course_id: int, at_risk_threshold: Optional[fl
         per_student, at_risk = [], []
         rate_sum = 0.0
         for s in students:
-            fig = _reports._student_figures(cur, s[0], start, today, holiday_dates, s[3], slots)
+            fig = _reports.student_figures_to_date(cur, s[0], today)   # same period as the student page
             rate = fig["rate"]
             rate_sum += rate
             entry = {"student_id": s[1], "name": s[2], "present_days": fig["present_days"],

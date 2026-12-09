@@ -203,22 +203,16 @@ class AnalyticsManager:
 
     def get_at_risk_students(self, threshold=None, course_id=None, scope=None):
         """Students below `threshold` (default: their institute's minimum) on the
-        shared slot-based figure, over the last 30 days."""
-        from reports import _student_figures, slots_per_day, min_attendance_pct
+        shared slot-based figure, course start to today."""
+        from reports import student_figures_to_date, min_attendance_pct
         conn = get_connection(self.db_path)
         cur = conn.cursor()
         today = datetime.now(self.tz).date()
-        start_date = today - timedelta(days=30)
         students = self._students(cur, course_id, scope)
 
         at_risk = []
-        hol_cache, slot_cache = {}, {}
         for s_id, name, roll, join_date, s_course in students:
-            if s_course not in hol_cache:
-                hol_cache[s_course] = self._holiday_dates(cur, s_course)
-                slot_cache[s_course] = slots_per_day(cur, s_course)
-            fig = _student_figures(cur, s_id, start_date, today, hol_cache[s_course],
-                                   join_date, slot_cache[s_course])
+            fig = student_figures_to_date(cur, s_id, today)   # same period as the student page
             limit = threshold if threshold is not None else min_attendance_pct(cur, s_course)
             if fig["rate"] < limit:
                 streak = 0

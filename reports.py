@@ -211,6 +211,29 @@ def _student_figures(cur, student_db_id, period_start, period_end, holidays,
 # report data
 # ---------------------------------------------------------------------------
 
+
+def student_figures_to_date(cursor, student_id, end_date):
+    """reports._student_figures for one student, course start -> end_date.
+
+    The period the weekly alert and cumulative report use, so every page
+    shows the same percentage as they do.
+    """
+    row = cursor.execute(
+        "SELECT s.course_id, s.joining_date, c.start_date FROM students s "
+        "LEFT JOIN courses c ON c.id = s.course_id WHERE s.id = ?", (student_id,)
+    ).fetchone() or (None, None, None)
+    try:
+        start = datetime.strptime(str(row[2])[:10], "%Y-%m-%d").date()
+    except (ValueError, TypeError):
+        start = date(2025, 1, 1)
+    holidays = _holiday_dates(cursor, row[0])
+    slots = slots_per_day(cursor, row[0])
+    fig = _student_figures(cursor, student_id, start, end_date, holidays, row[1], slots)
+    fig["holidays"] = len(holidays)
+    fig["slots_per_day"] = slots
+    return fig
+
+
 def student_monthly_report(student_db_id: int, year: int, month: int):
     """Monthly figures for one student. Returns None if the student is missing."""
     conn = get_connection()
