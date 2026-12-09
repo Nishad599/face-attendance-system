@@ -8123,8 +8123,9 @@ async def get_live_attendance_count(course_id: Optional[int] = None,
 
 @app.post("/api/detect_attendance_slots")
 async def detect_attendance_with_slots(request: Request,
-                                       image_data: Optional[DetectionImage] = None,
                                        session: Dict[str, Any] = Depends(require_staff_or_terminal)):
+    # No body parameter: FastAPI would validate a raw JPEG against it and 500.
+    # frame_bytes_from() reads either form straight off the request.
     """Enhanced detection with slot-based attendance marking.
 
     When opened as a batch terminal (terminal session), only students of that
@@ -8162,7 +8163,7 @@ async def detect_attendance_with_slots(request: Request,
             terminal_batch_ids = set()
 
     try:
-        image_bytes = await frame_bytes_from(request, image_data)
+        image_bytes = await frame_bytes_from(request)
         if not image_bytes:
             return {"success": False, "message": "No image data",
                     "faces_detected": 0}
