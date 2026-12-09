@@ -157,3 +157,41 @@ class TestInstituteEndpoint:
 
     def test_multi_tenant_flag(self, db, two_institutes):
         assert self._get(db)["is_multi_tenant"] is True
+
+    def test_settings_returns_lock_and_minimum(self, db, two_institutes):
+        i = self._get(db)["institute"]
+        assert i["lock_days"] == 7
+        assert i["min_attendance_pct"] == 75
+
+    def test_settings_saves_lock_and_minimum(self, db, two_institutes):
+        assert self._put(db, {"name": "X", "lock_days": 0,
+                              "min_attendance_pct": 82.5})["success"] is True
+        i = self._get(db)["institute"]
+        assert (i["lock_days"], i["min_attendance_pct"]) == (0, 82.5)
+        assert self._get(db, 2)["institute"]["lock_days"] == 7
+        # A partial update must not reset them.
+        self._put(db, {"name": "X", "tagline": "t"})
+        i = self._get(db)["institute"]
+        assert (i["lock_days"], i["min_attendance_pct"]) == (0, 82.5)
+        self._put(db, {"name": "X", "lock_days": 90, "min_attendance_pct": 100})
+        i = self._get(db)["institute"]
+        assert (i["lock_days"], i["min_attendance_pct"]) == (90, 100)
+
+    @pytest.mark.parametrize("field,bad", [
+        ("lock_days", -1), ("lock_days", 91), ("lock_days", 7.5),
+        ("lock_days", "abc"), ("lock_days", True), ("lock_days", None),
+        ("min_attendance_pct", 0), ("min_attendance_pct", 101),
+        ("min_attendance_pct", "abc"), ("min_attendance_pct", False),
+        ("min_attendance_pct", None)])
+    def test_settings_rejects_out_of_range(self, db, two_institutes, field, bad):
+        from fastapi import HTTPException
+        with pytest.raises(HTTPException) as e:
+            self._put(db, {"name": "Changed", field: bad})
+        assert e.value.status_code == 400
+        assert self._get(db)["institute"]["name"] == "Northgate Institute"
+
+
+def test_settings_page_has_both_fields(page):
+    assert 'id="instLockDays"' in page
+    assert 'id="instMinPct"' in page
+    assert "lock_days" in page and "min_attendance_pct" in page

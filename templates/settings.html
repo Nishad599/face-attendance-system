@@ -195,6 +195,17 @@
                         </div>
                     </details>
 
+                    <div class="app-form-group">
+                        <label class="app-form-label" for="instLockDays">Lock attendance after (days, 0 to 90)</label>
+                        <input type="number" id="instLockDays" class="app-form-input"
+                               min="0" max="90" step="1">
+                    </div>
+                    <div class="app-form-group">
+                        <label class="app-form-label" for="instMinPct">Minimum attendance (%)</label>
+                        <input type="number" id="instMinPct" class="app-form-input"
+                               min="1" max="100" step="any">
+                    </div>
+
                     <button class="app-btn app-btn-primary" onclick="saveInstitute()">
                         <i class="fa-solid fa-floppy-disk"></i> Save
                     </button>
@@ -310,6 +321,8 @@
                         'inst' + f.charAt(0).toUpperCase() + f.slice(1));
                     if (el) el.value = i[f] || '';
                 });
+                document.getElementById('instLockDays').value = i.lock_days ?? 7;
+                document.getElementById('instMinPct').value = i.min_attendance_pct ?? 75;
                 document.getElementById('instSlug').textContent = i.slug || '—';
                 document.getElementById('totBatches').textContent = d.totals.batches;
                 document.getElementById('totStudents').textContent = d.totals.students;
@@ -349,10 +362,12 @@
                         about: document.getElementById('instAbout').value,
                         address: document.getElementById('instAddress').value,
                         phone: document.getElementById('instPhone').value,
-                        website: document.getElementById('instWebsite').value
+                        website: document.getElementById('instWebsite').value,
+                        lock_days: Number(document.getElementById('instLockDays').value),
+                        min_attendance_pct: Number(document.getElementById('instMinPct').value)
                     })
                 })).json();
-                msg.textContent = d.message || (d.success ? 'Saved' : 'Failed');
+                msg.textContent = d.message || d.detail || (d.success ? 'Saved' : 'Failed');
                 msg.style.color = d.success ? 'var(--status-ok-text)' : 'var(--status-bad-text)';
                 if (d.success) loadInstitute();
             } catch (e) {

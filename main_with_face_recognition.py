@@ -3235,14 +3235,16 @@ async def get_institute(session: Dict[str, Any] = Depends(require_admin_access))
         try:
             r = conn.execute(
                 "SELECT id, name, slug, contact_email, is_active, created_at, "
-                "tagline, about, address, phone, website "
+                "tagline, about, address, phone, website, "
+                "lock_days, min_attendance_pct "
                 "FROM institutes WHERE id = ?", (iid,)).fetchone()
             if r:
                 institute = {"id": r[0], "name": r[1], "slug": r[2],
                              "contact_email": r[3], "is_active": bool(r[4]),
                              "created_at": str(r[5])[:19] if r[5] else None,
                              "tagline": r[6], "about": r[7], "address": r[8],
-                             "phone": r[9], "website": r[10]}
+                             "phone": r[9], "website": r[10],
+                             "lock_days": r[11], "min_attendance_pct": r[12]}
         except Exception:
             institute = None
 
@@ -3324,12 +3326,29 @@ async def update_institute(data: dict = Body(...),
         sets.append(f"{field} = ?")
         values.append(val or None)
 
+    # Numbers are validated whole before anything is written. bool is an int
+    # subclass, so it is refused explicitly.
+    for field, lo, hi, whole in (("lock_days", 0, 90, True),
+                                 ("min_attendance_pct", 1, 100, False)):
+        if field not in data:
+            continue
+        v = data[field]
+        ok = (isinstance(v, int) if whole else isinstance(v, (int, float)))             and not isinstance(v, bool) and lo <= v <= hi
+        if not ok:
+            raise HTTPException(status_code=400, detail=(
+                f"{field} must be {'a whole number' if whole else 'a number'} "
+                f"from {lo} to {hi}"))
+        sets.append(f"{field} = ?")
+        values.append(v)
+
     try:
         conn.execute(
             "UPDATE institutes SET name = ?"
             + ("".join(", " + s for s in sets)) + " WHERE id = ?",
             tuple([name] + values + [iid]))
         conn.commit()
+    except HTTPException:
+        raise
     except Exception as e:
         return {"success": False, "message": str(e)}
 
