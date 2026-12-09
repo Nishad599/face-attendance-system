@@ -176,6 +176,17 @@ class TestListEndpointsAreScoped:
         for roll in ("NG001", "NG002", "SP001"):
             assert roll not in body
 
+    def test_photos_without_a_face_model_count_as_no_face(self, world, db):
+        """Photos on disk do not let the camera mark anyone; the face model
+        does. People's 'Not enrolled' filter must agree with the dashboard."""
+        db.execute("UPDATE students SET photo_count = 5, face_encoding = NULL WHERE id = 1")
+        db.execute("UPDATE students SET photo_count = 5, face_encoding = x'00' WHERE id = 2")
+        db.commit()
+        admin = {"user_type": "admin", "user_info": {"id": 1, "role": "admin", "institute_id": 1}}
+        rows = {s["student_id"]: s["photo_count"] for s in
+                world["loop"].run_until_complete(_app.list_students(session=admin))["students"]}
+        assert rows["NG001"] == 0 and rows["NG002"] == 5
+
     # ---- the aggregate, which leaks a headcount rather than a name -------
 
     def test_the_daily_summary_counts_only_the_callers_students(self, world):

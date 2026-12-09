@@ -3922,7 +3922,10 @@ async def list_students(q: Optional[str] = None,
         ).fetchone()[0]
 
         cursor.execute('''
-            SELECT s.id, s.student_id, s.name, s.email, s.photo_count, s.verification_score,
+            SELECT s.id, s.student_id, s.name, s.email,
+                   -- photos without a face model cannot be marked; count them as none
+                   CASE WHEN s.face_encoding IS NULL THEN 0 ELSE s.photo_count END,
+                   s.verification_score,
                    COUNT(a.id) as attendance_count,
                    MAX(a.date) as last_attendance,
                    s.joining_date, s.status, s.course_id, c.name
@@ -3931,7 +3934,7 @@ async def list_students(q: Optional[str] = None,
             LEFT JOIN courses c ON c.id = s.course_id
             WHERE s.status IN ('active', 'pending_registration')''' + where + '''
             GROUP BY s.id, s.student_id, s.name, s.email, s.photo_count, s.verification_score,
-                     s.joining_date, s.status, s.course_id, c.name
+                     s.joining_date, s.status, s.course_id, c.name, (s.face_encoding IS NULL)
             ORDER BY s.name
             LIMIT ? OFFSET ?
         ''', tuple(params + [limit, offset]))
