@@ -261,6 +261,7 @@ def student_monthly_report(student_db_id: int, year: int, month: int):
     # must not look absent for days they weren't enrolled) and days covered by
     # approved leave. Matches how analytics_manager computes rates.
     fig = _student_figures(cur, student_db_id, start, end, holidays, row[6], slots)
+    threshold = min_attendance_pct(cur, row[4])
 
     conn.close()
     return {
@@ -280,15 +281,19 @@ def student_monthly_report(student_db_id: int, year: int, month: int):
         "working_days": len(fig["working"]),
         "leave_days": fig["leave_days"],
         "rate": fig["rate"],
+        "threshold": threshold,
         "absent_dates": [d.strftime("%d %b (%a)") for d in fig["absent_days"]],
         "partial_dates": [d.strftime("%d %b (%a)") for d in fig["partial_days"]],
     }
 
 
-def teacher_monthly_report(course_id: int, year: int, month: int, at_risk_threshold: float = 75.0):
-    """Batch-level monthly figures for a teacher."""
+def teacher_monthly_report(course_id: int, year: int, month: int, at_risk_threshold: float = None):
+    """Batch-level monthly figures for a teacher. Threshold defaults to the
+    institute's minimum attendance."""
     conn = get_connection()
     cur = conn.cursor()
+    if at_risk_threshold is None:
+        at_risk_threshold = min_attendance_pct(cur, course_id)
     cur.execute("SELECT name FROM courses WHERE id = ?", (course_id,))
     crow = cur.fetchone()
     batch_name = crow[0] if crow else f"Batch {course_id}"
@@ -336,6 +341,7 @@ def teacher_monthly_report(course_id: int, year: int, month: int, at_risk_thresh
         "period": f"{start:%d %b} - {end:%d %b %Y}",
         "total_students": len(students),
         "working_days": len(work),
+        "threshold": at_risk_threshold,
         "avg_rate": round(rate_sum / counted, 1) if counted else 0.0,
         "counted_students": counted,
         "at_risk": at_risk,
@@ -345,7 +351,7 @@ def teacher_monthly_report(course_id: int, year: int, month: int, at_risk_thresh
     }
 
 
-def student_cumulative_report(student_db_id: int, at_risk_threshold: float = 75.0):
+def student_cumulative_report(student_db_id: int, at_risk_threshold: float = None):
     """Course-to-date figures for one student (batch start -> today).
 
     Drives the weekly low-attendance alert. Monthly reports are retrospective;
@@ -373,6 +379,8 @@ def student_cumulative_report(student_db_id: int, at_risk_threshold: float = 75.
     holidays = _holiday_dates(cur, row[4])
     slots = slots_per_day(cur, row[4])
     fig = _student_figures(cur, student_db_id, start, today, holidays, row[6], slots)
+    if at_risk_threshold is None:
+        at_risk_threshold = min_attendance_pct(cur, row[4])
 
     # How many of the remaining days must be attended to reach the threshold?
     # This is the number that actually changes behaviour.
@@ -417,10 +425,11 @@ def student_cumulative_report(student_db_id: int, at_risk_threshold: float = 75.
     }
 
 
-def institute_report(year: int, month: int, at_risk_threshold: float = 75.0,
+def institute_report(year: int, month: int, at_risk_threshold: float = None,
                      course_ids=None):
     """Every active batch in one view — the admin-level report teachers'
-    per-batch exports cannot give.
+    per-batch exports cannot give. With no threshold each batch uses its
+    institute's minimum.
 
     `course_ids` limits it to one institute's batches (None = every batch, for
     a single-institute deployment or a superadmin).
@@ -445,6 +454,7 @@ def institute_report(year: int, month: int, at_risk_threshold: float = 75.0,
             "avg_rate": rep["avg_rate"],
             "at_risk_count": rep["at_risk_count"],
             "at_risk": rep["at_risk"],
+            "threshold": rep["threshold"],
         })
         total_students += rep["total_students"]
         at_risk_total += rep["at_risk_count"]
@@ -460,6 +470,7 @@ def institute_report(year: int, month: int, at_risk_threshold: float = 75.0,
         "period": f"{start:%d %b} - {end:%d %b %Y}",
         "batches": rows,
         "batch_count": len(rows),
+        "threshold": at_risk_threshold,
         "total_students": total_students,
         "at_risk_total": at_risk_total,
         "avg_rate": round(rate_sum / counted_total, 1) if counted_total else 0.0,
@@ -470,13 +481,13 @@ def institute_report(year: int, month: int, at_risk_threshold: float = 75.0,
 # email HTML
 # ---------------------------------------------------------------------------
 
-def _pct_colour(rate):
-    return "#DE350B" if rate < 75 else ("#FF8B00" if rate < 85 else "#00875A")
+def _pct_colour(rate, threshold=75):
+    return "#DE350B" if rate < threshold else ("#FF8B00" if rate < threshold + 10 else "#00875A")
 
 
 def student_report_email(rep):
     """HTML body for a student's monthly report."""
-    colour = _pct_colour(rep["rate"])
+    colour = _pct_colour(rep["rate"], rep["threshold"])
     big = (
         f'<div style="text-align:center;margin:8px 0 20px;">'
         f'<div style="font-size:40px;font-weight:bold;color:{colour};">{rep["rate"]}%</div>'
@@ -499,9 +510,9 @@ def student_report_email(rep):
         )
 
     note = ""
-    if rep["rate"] < 75:
+    if rep["rate"] < rep["threshold"]:
         note = ('<p style="margin:0;padding:12px;background:#FFEBE6;color:#BF2600;border-radius:4px;">'
-                '<b>Your attendance is below 75%.</b> Please speak to your teacher.</p>')
+                f'<b>Your attendance is below {rep["threshold"]:g}%.</b> Please speak to your teacher.</p>')
 
     link = ""
     if mailer.base_url():
@@ -524,7 +535,7 @@ def teacher_report_email(rep):
         ("Students", rep["total_students"]),
         ("Working days", rep["working_days"]),
         ("Average attendance", f'{rep["avg_rate"]}%'),
-        ("Below 75%", rep["at_risk_count"]),
+        (f'Below {rep["threshold"]:g}%', rep["at_risk_count"]),
     ])
 
     def rows_table(title, items, colour):
@@ -541,7 +552,7 @@ def teacher_report_email(rep):
                 f'<table style="width:100%;border-collapse:collapse;">{trs}</table>')
 
     body = table
-    body += rows_table(f"Needs attention (below 75%)", rep["at_risk"][:10], "#DE350B")
+    body += rows_table(f'Needs attention (below {rep["threshold"]:g}%)', rep["at_risk"][:10], "#DE350B")
     body += rows_table("Top attendance", rep["best"], "#00875A")
 
     if mailer.base_url():
@@ -562,7 +573,7 @@ def low_attendance_alert_email(rep):
     Deliberately forward-looking: the monthly report already says what
     happened, so this one leads with what the student still has to do.
     """
-    colour = _pct_colour(rep["rate"])
+    colour = _pct_colour(rep["rate"], rep["threshold"])
     big = (
         f'<div style="text-align:center;margin:8px 0 20px;">'
         f'<div style="font-size:40px;font-weight:bold;color:{colour};">{rep["rate"]}%</div>'
@@ -622,14 +633,15 @@ def institute_report_email(rep):
         ("Batches", rep["batch_count"]),
         ("Students", rep["total_students"]),
         ("Average attendance", f'{rep["avg_rate"]}%'),
-        ("Below 75%", rep["at_risk_total"]),
+        ("Below minimum" if rep.get("threshold") is None else f'Below {rep["threshold"]:g}%',
+         rep["at_risk_total"]),
     ])
 
     trs = "".join(
         f'<tr><td style="padding:6px 12px;border-bottom:1px solid #DFE1E6;">{b["batch"]}'
         f'<br><span style="color:#6B778C;font-size:12px;">{b["students"]} students</span></td>'
         f'<td style="padding:6px 12px;border-bottom:1px solid #DFE1E6;text-align:right;'
-        f'font-weight:bold;color:{_pct_colour(b["avg_rate"])};">{b["avg_rate"]}%</td>'
+        f'font-weight:bold;color:{_pct_colour(b["avg_rate"], b["threshold"])};">{b["avg_rate"]}%</td>'
         f'<td style="padding:6px 12px;border-bottom:1px solid #DFE1E6;text-align:right;'
         f'color:#6B778C;">{b["at_risk_count"]} at risk</td></tr>'
         for b in rep["batches"]

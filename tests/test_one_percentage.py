@@ -200,3 +200,46 @@ def test_long_batch_rates_equal_student_page(seeded, db, patched_db, app_db, old
     res = app_db.run_until_complete(_app.teacher_batch_analytics(
         1, session=session_for("superadmin")))
     assert next(s for s in res["per_student"] if s["student_id"] == "T003")["rate"] == page
+
+
+@pytest.fixture
+def strict_institute(seeded, db):
+    """Institute minimum above anyone's reach: every counted student is below it."""
+    db.execute("INSERT INTO institutes (id, name, slug, min_attendance_pct) VALUES (1, 'I', 'i', 101)")
+    db.execute("UPDATE courses SET institute_id = 1 WHERE id = 1")
+    db.commit()
+
+
+def test_reports_default_to_institute_minimum(seeded, db, patched_db, strict_institute):
+    t = date.today()
+    trep = reports.teacher_monthly_report(1, t.year, t.month)
+    assert trep["threshold"] == 101.0
+    assert "T001" in {r["roll_no"] for r in trep["at_risk"]}          # A is at 100%
+    assert "Below 101%" in reports.teacher_report_email(trep)
+    assert reports.student_cumulative_report(seeded["ids"]["A"])["threshold"] == 101.0
+    srep = reports.student_monthly_report(seeded["ids"]["A"], t.year, t.month)
+    assert "below 101%" in reports.student_report_email(srep)
+    irep = reports.institute_report(t.year, t.month)
+    assert irep["at_risk_total"] >= 1
+    assert "Below minimum" in reports.institute_report_email(irep)
+    # an explicit threshold still wins
+    assert reports.teacher_monthly_report(1, t.year, t.month, 50)["threshold"] == 50
+
+
+@needs_app
+def test_institute_report_api_defaults_to_institute_minimum(seeded, db, patched_db, app_db,
+                                                            strict_institute):
+    rep = app_db.run_until_complete(_app.institute_report_api(
+        session=session_for("superadmin")))["report"]
+    assert "T001" in {s["roll_no"] for b in rep["batches"] for s in b["at_risk"]}   # A is at 100%
+    resp = app_db.run_until_complete(_app.institute_export(session=session_for("superadmin")))
+    assert "Below minimum" in resp.body.decode()
+
+
+def test_dashboard_at_risk_uses_server_default():
+    src = open(os.path.join(ROOT, "templates", "dashboard.html"), encoding="utf-8").read()
+    assert "at-risk?threshold=" not in src
+    js = open(os.path.join(ROOT, "static", "js", "insights.js"), encoding="utf-8").read()
+    assert "threshold=75" not in js
+    people = open(os.path.join(ROOT, "templates", "people.html"), encoding="utf-8").read()
+    assert "days to reach 75%" not in people

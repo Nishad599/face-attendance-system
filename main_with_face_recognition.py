@@ -7530,7 +7530,7 @@ async def student_certificate(start: Optional[str] = None, end: Optional[str] = 
 
 @app.get("/api/admin/institute-report")
 async def institute_report_api(month: Optional[str] = None,
-                               threshold: float = 75.0,
+                               threshold: Optional[float] = None,
                                session: Dict[str, Any] = Depends(require_admin_access)):
     """Every active batch in one view. Teachers get per-batch exports; this is
     the institute-wide roll-up that had no equivalent."""
@@ -7556,7 +7556,7 @@ async def institute_report_api(month: Optional[str] = None,
 
 @app.get("/api/admin/institute-export")
 async def institute_export(month: Optional[str] = None,
-                           threshold: float = 75.0,
+                           threshold: Optional[float] = None,
                            session: Dict[str, Any] = Depends(require_admin_access)):
     """CSV of the institute-wide summary: one row per batch, plus every
     at-risk student underneath."""
@@ -7581,7 +7581,9 @@ async def institute_export(month: Optional[str] = None,
         w.writerow([f"Institute attendance - {rep['month_label']}"])
         w.writerow([f"Period: {rep['period']}"])
         w.writerow([])
-        w.writerow(["Batch", "Students", "Working Days", "Average %", f"Below {threshold:g}%"])
+        # no threshold = each batch's institute minimum
+        below = "Below minimum" if threshold is None else f"Below {threshold:g}%"
+        w.writerow(["Batch", "Students", "Working Days", "Average %", below])
         for b in rep["batches"]:
             w.writerow([b["batch"], b["students"], b["working_days"],
                         b["avg_rate"], b["at_risk_count"]])
@@ -7589,7 +7591,7 @@ async def institute_export(month: Optional[str] = None,
         w.writerow(["TOTAL", rep["total_students"], "", rep["avg_rate"], rep["at_risk_total"]])
 
         w.writerow([])
-        w.writerow([f"Students below {threshold:g}%"])
+        w.writerow([f"Students {below.lower()}"])
         w.writerow(["Batch", "Roll No", "Name", "Present", "Working Days", "Rate %"])
         for b in rep["batches"]:
             for s in b["at_risk"]:

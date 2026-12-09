@@ -34,7 +34,7 @@ async function loadClassAnalytics() {
             fetch(`/api/attendance/analytics/class?days=${range}${cq}`),
             fetch(`/api/analytics/heatmap?days=90${cq}`),
             fetch(`/api/analytics/day-of-week?days=60${cq}`),
-            fetch(`/api/analytics/at-risk?threshold=75${cq}`)
+            fetch(`/api/analytics/at-risk?${cq.replace(/^&/, '')}`)
         ]);
 
         const classData = await classRes.json();

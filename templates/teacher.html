@@ -171,7 +171,7 @@
                 <div class="card"><h2>By day of week</h2><div id="anDow" class="chart"></div></div>
             </div>
             <div class="card">
-                <h2>At-risk students (&lt; 75%)</h2>
+                <h2>At-risk students (below minimum)</h2>
                 <div id="anAtRisk"></div>
             </div>
             <div class="card" style="margin-bottom:0;">
@@ -479,7 +479,7 @@
             const risk = data.at_risk || [];
             document.getElementById('anAtRisk').innerHTML = risk.length
                 ? risk.map(r => `<span class="app-badge app-badge-danger" style="margin:3px;">${esc(r.name)} · ${r.rate}%</span>`).join(' ')
-                : '<span class="muted">No students below 75%. 🎉</span>';
+                : '<span class="muted">No students below the minimum. 🎉</span>';
 
             // Per-student table
             const ps = data.per_student || [];

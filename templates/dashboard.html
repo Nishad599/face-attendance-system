@@ -435,7 +435,7 @@
         <div class="ov-grid-3">
             <section class="ov-section ov-span-2">
                 <div class="ov-section-head">
-                    <h2>Below 75%</h2>
+                    <h2>Below minimum attendance</h2>
                     <a href="/attendance-management" style="font-size:.86rem;font-weight:600;">Open reports</a>
                 </div>
                 <p class="ov-sub" style="margin:-8px 0 12px;">Course-to-date, excluding Sundays, holidays
@@ -474,7 +474,7 @@
                             <th class="r">STUDENTS</th>
                             <th class="r">WORKING DAYS</th>
                             <th class="r">AVERAGE</th>
-                            <th class="r">BELOW 75%</th>
+                            <th class="r">BELOW MINIMUM</th>
                         </tr>
                     </thead>
                     <tbody id="instRows">
@@ -702,9 +702,9 @@
         async function loadRisk() {
             const box = document.getElementById('ovRisk');
             try {
-                const d = await (await fetch('/api/analytics/at-risk?threshold=75')).json();
+                const d = await (await fetch('/api/analytics/at-risk')).json();
                 if (!d.success || !d.at_risk || !d.at_risk.length) {
-                    box.innerHTML = '<div class="ov-empty">Nobody is below 75%.</div>';
+                    box.innerHTML = '<div class="ov-empty">Nobody is below the minimum attendance.</div>';
                     return;
                 }
                 const rows = d.at_risk.slice(0, 6).map(function (s) {
@@ -955,7 +955,7 @@
                     'average <span style="color:' + rateColour(r.avg_rate) + ';font-weight:600;">' +
                     r.avg_rate + '%</span> · ' +
                     '<span style="color:var(--status-bad-text);font-weight:600;">' + r.at_risk_total +
-                    '</span> below 75%';
+                    '</span> below minimum';
 
                 if (!r.batches.length) {
                     rows.innerHTML = '<tr><td colspan="5" class="muted">No active batches.</td></tr>';

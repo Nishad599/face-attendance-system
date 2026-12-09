@@ -594,10 +594,10 @@
                     '<div class="l">of ' + (a.working_days != null ? a.working_days : '—') + ' days</div></div>' +
                     '</div>' +
                     '<div class="pp-bar"><span' + low + ' style="width:' + Math.max(0, Math.min(100, rate)) + '%"></span></div>';
-                if (rate < 75 && a.days_needed != null) {
+                if (rate < (a.threshold || 75) && a.days_needed != null) {
                     html += '<div class="muted" style="font-size:.82rem;margin-top:8px;">Needs ' +
                         a.days_needed + ' of the remaining ' + (a.remaining_days || 0) +
-                        ' days to reach 75%.</div>';
+                        ' days to reach ' + (a.threshold || 75) + '%.</div>';
                 }
             }
 
